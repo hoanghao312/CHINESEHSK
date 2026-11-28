@@ -1,0 +1,44 @@
+rules_version = "2";
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    match /users/{userId} {
+      allow read, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && request.resource.data.keys().hasOnly([
+          'savedWords',
+          'folders',
+          'lessonFolders',
+          'historicalMissingWords',
+          'customDict',
+          'savedLessons',
+          'totalWordChunks',
+          'hasMigratedToChunks'
+        ])
+        && (!('folders' in request.resource.data) || request.resource.data.folders is list)
+        && (!('lessonFolders' in request.resource.data) || request.resource.data.lessonFolders is list)
+        && (!('historicalMissingWords' in request.resource.data) || request.resource.data.historicalMissingWords is list)
+        && (!('savedLessons' in request.resource.data) || request.resource.data.savedLessons is list)
+        && (!('customDict' in request.resource.data) || request.resource.data.customDict is map)
+        && (!('totalWordChunks' in request.resource.data) || request.resource.data.totalWordChunks is int)
+        && (!('hasMigratedToChunks' in request.resource.data) || request.resource.data.hasMigratedToChunks is bool);
+
+      match /word_chunks/{chunkId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && chunkId.matches('^chunk_[0-9]+$')
+          && request.resource.data.keys().hasOnly(['words'])
+          && request.resource.data.words is list
+          && request.resource.data.words.size() <= 250;
+      }
+
+      match /words/{wordId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && request.resource.data is map;
+      }
+    }
+  }
+}
