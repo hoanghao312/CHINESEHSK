@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { Token, SavedWord, Lesson, Folder, SavedLesson } from "./types";
+import { Token, SavedWord, Lesson, Folder, SavedLesson, SyncTombstones, SyncDatasetPayload, SyncConflictReport } from "./types";
 import { SAMPLE_LESSONS } from "./data/lessons";
 import { speakMandarin, prefetchMandarinSpeech, pauseSpeech, resumeSpeech, cancelSpeech, seekCurrentSpeech, isManuallyPaused, getCuratedChineseVoices, setGlobalVoiceURI, unlockAudioPlayback } from "./utils/speech";
 import {
@@ -29,12 +29,36 @@ import AudacityAudioPlayer from "./components/AudacityAudioPlayer";
 import SavedLessonsList from "./components/SavedLessonsList";
 import SaveLessonModal from "./components/SaveLessonModal";
 import RadicalBreakdownModal from "./components/RadicalBreakdownModal";
+import AnkiSyncConflictModal, { ConflictResolutionChoice } from "./components/AnkiSyncConflictModal";
 import { MessageSquare } from "lucide-react";
 import { calculateSM2 } from "./utils/sm2";
 import { getHskLevel } from "./utils/hskLookup";
 import { initAuth, googleSignIn, logout } from "./utils/auth";
-import { syncDataToFirestore, fetchDataFromFirestore, CloudFetchStats } from "./utils/firestore";
-import { mergeSavedWords, mergeFolders, mergeMissingWords, mergeCustomDict, mergeLessons, isUntouchedSampleWord } from "./utils/sync";
+import {
+  syncDataToFirestore,
+  fetchDataFromFirestore,
+  subscribeToUserCloudData,
+  getOrCreateSyncClientId,
+  CloudFetchStats,
+} from "./utils/firestore";
+import {
+  mergeSavedWords,
+  mergeFoldersWithRemap,
+  remapSavedWordsFolders,
+  remapLessonsFolders,
+  mergeMissingWords,
+  mergeCustomDict,
+  mergeLessons,
+  isUntouchedSampleWord,
+  createEmptyTombstones,
+  normalizeSyncTombstones,
+  mergeTombstones,
+  applyTombstonesToDataset,
+  computeSyncDataHash,
+  computeTombstonesHash,
+  mergeSyncDatasets,
+  detectSyncConflict,
+} from "./utils/sync";
 import { isValidPinyin, isValidTranslation, mergeTokenWithDictionaries, resolveSyncedWordData } from "./utils/wordDataSync";
 import { prewarmSentenceTranslationsForTokens } from "./utils/sentenceTranslation";
 import { User } from "firebase/auth";
@@ -76,7 +100,11 @@ import {
   ChevronDown,
   Languages,
   SkipBack,
-  SkipForward
+  SkipForward,
+  AlertTriangle,
+  GitMerge,
+  Radio,
+  History as HistoryIcon
 } from "lucide-react";
 import * as XLSX from "xlsx";
 
@@ -182,7 +210,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [syncStatus, setSyncStatus] = useState<'idle' | 'pushing' | 'pulling' | 'success_push' | 'success_pull'>('idle');
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'pushing' | 'pulling' | 'success_push' | 'success_pull' | 'conflict'>('idle');
   const [syncWordCount, setSyncWordCount] = useState<number>(0);
   const [syncProgress, setSyncProgress] = useState<number>(0);
   const [syncLessonCount, setSyncLessonCount] = useState<number>(0);
@@ -191,7 +219,56 @@ export default function App() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [cloudStats, setCloudStats] = useState<CloudFetchStats | null>(null);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
+  const [syncTombstones, setSyncTombstones] = useState<SyncTombstones>(() => {
+    try {
+      const rawMap = localStorage.getItem("thao_mochi_sync_tombstones");
+      const parsedMap = rawMap ? JSON.parse(rawMap) : undefined;
+      const legacyWords = JSON.parse(localStorage.getItem("deleted_word_ids") || "[]");
+      const legacyFolders = JSON.parse(localStorage.getItem("deleted_folder_ids") || "[]");
+      const legacyLessons = JSON.parse(localStorage.getItem("deleted_lesson_ids") || "[]");
+      const normalized = normalizeSyncTombstones(parsedMap, {
+        words: Array.isArray(legacyWords) ? legacyWords : [],
+        folders: Array.isArray(legacyFolders) ? legacyFolders : [],
+        lessons: Array.isArray(legacyLessons) ? legacyLessons : [],
+      });
+      if (legacyWords.length || legacyFolders.length || legacyLessons.length) {
+        localStorage.setItem("thao_mochi_sync_tombstones", JSON.stringify(normalized));
+        localStorage.removeItem("deleted_word_ids");
+        localStorage.removeItem("deleted_folder_ids");
+        localStorage.removeItem("deleted_lesson_ids");
+      }
+      return normalized;
+    } catch {
+      return createEmptyTombstones();
+    }
+  });
+  const [activeConflict, setActiveConflict] = useState<SyncConflictReport | null>(null);
+  const [deferredConflict, setDeferredConflict] = useState<SyncConflictReport | null>(null);
+  const [isResolvingConflict, setIsResolvingConflict] = useState<boolean>(false);
+  const [realtimeConnected, setRealtimeConnected] = useState<boolean>(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [hasPreSyncSnapshot, setHasPreSyncSnapshot] = useState<boolean>(() => {
+    try {
+      return Boolean(localStorage.getItem("thao_mochi_pre_sync_backup"));
+    } catch {
+      return false;
+    }
+  });
 
+  const latestSyncDataRef = React.useRef<SyncDatasetPayload>({
+    savedWords: [],
+    folders: [],
+    historicalMissingWords: [],
+    customDict: {},
+    savedLessons: [],
+    tombstones: createEmptyTombstones(),
+  });
+  const syncClientIdRef = React.useRef<string>(getOrCreateSyncClientId());
+  const baseDataHashRef = React.useRef<string | null>(null);
+  const baseGravesHashRef = React.useRef<string | null>(null);
+  const isConflictPausedRef = React.useRef<boolean>(false);
+  const isApplyingRemoteRef = React.useRef<boolean>(false);
+  const realtimeUnsubRef = React.useRef<(() => void) | null>(null);
   const syncAbortControllerRef = React.useRef<AbortController | null>(null);
   const autoSyncAbortControllerRef = React.useRef<AbortController | null>(null);
   const backupFileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -207,7 +284,7 @@ export default function App() {
       autoSyncAbortControllerRef.current.abort();
       autoSyncAbortControllerRef.current = null;
     }
-    setSyncStatus('idle');
+    setSyncStatus(activeConflict ? 'conflict' : 'idle');
   };
 
   const handleGoogleSignIn = async () => {
@@ -428,25 +505,370 @@ export default function App() {
     }
   };
 
+  const TOMBSTONE_STORAGE_KEY = "thao_mochi_sync_tombstones";
+  const PRE_SYNC_BACKUP_KEY = "thao_mochi_pre_sync_backup";
+  const getBaseHashStorageKey = (uid: string) => `thao_mochi_sync_base_${uid}`;
+
+  const persistBaseHashes = (uid: string | undefined, dataHash: string, gravesHash: string) => {
+    baseDataHashRef.current = dataHash;
+    baseGravesHashRef.current = gravesHash;
+    if (!uid) return;
+    try {
+      localStorage.setItem(getBaseHashStorageKey(uid), JSON.stringify({ dataHash, gravesHash, savedAt: Date.now() }));
+    } catch {}
+  };
+
+  const readStoredBaseHashes = (uid: string): { dataHash: string | null; gravesHash: string | null } => {
+    try {
+      const raw = localStorage.getItem(getBaseHashStorageKey(uid));
+      if (!raw) return { dataHash: null, gravesHash: null };
+      const parsed = JSON.parse(raw);
+      return {
+        dataHash: typeof parsed?.dataHash === "string" ? parsed.dataHash : null,
+        gravesHash: typeof parsed?.gravesHash === "string" ? parsed.gravesHash : null,
+      };
+    } catch {
+      return { dataHash: null, gravesHash: null };
+    }
+  };
+
+  const savePreSyncAutoBackup = (snapshot: SyncDatasetPayload, reasonLabel: string) => {
+    try {
+      const payload = {
+        savedAt: Date.now(),
+        reason: reasonLabel,
+        dataset: {
+          ...snapshot,
+          savedLessons: (snapshot.savedLessons || []).map((l) => {
+            const copy = { ...l };
+            delete copy.tokens;
+            return copy;
+          }),
+        },
+      };
+      localStorage.setItem(PRE_SYNC_BACKUP_KEY, JSON.stringify(payload));
+      setHasPreSyncSnapshot(true);
+    } catch {
+      // Skip silently if localStorage quota is tight
+    }
+  };
+
+  const mapLegacyKeyToCategory = (storageKey: string): keyof SyncTombstones => {
+    if (storageKey === "deleted_folder_ids") return "folders";
+    if (storageKey === "deleted_lesson_ids") return "lessons";
+    return "words";
+  };
+
+  const loadTombstonesFromStorage = (): SyncTombstones => {
+    try {
+      const raw = localStorage.getItem(TOMBSTONE_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : undefined;
+      return normalizeSyncTombstones(parsed);
+    } catch {
+      return createEmptyTombstones();
+    }
+  };
+
   const appendTombstoneIds = (storageKey: string, idsToAdd: string[]) => {
     const cleanIds = idsToAdd.filter(Boolean);
     if (cleanIds.length === 0) return;
-    try {
-      const existing = readStorageJson<string[]>(storageKey, []);
-      const merged = Array.from(new Set([...(Array.isArray(existing) ? existing : []), ...cleanIds]));
-      localStorage.setItem(storageKey, JSON.stringify(merged));
-    } catch {}
+    const category = mapLegacyKeyToCategory(storageKey);
+    const now = Date.now();
+    setSyncTombstones((prev) => {
+      const next: SyncTombstones = {
+        words: { ...prev.words },
+        folders: { ...prev.folders },
+        lessons: { ...prev.lessons },
+      };
+      cleanIds.forEach((id) => {
+        next[category][id] = now;
+      });
+      const pruned = normalizeSyncTombstones(next, undefined, now);
+      try {
+        localStorage.setItem(TOMBSTONE_STORAGE_KEY, JSON.stringify(pruned));
+      } catch {}
+      return pruned;
+    });
   };
 
   const removeTombstoneIds = (storageKey: string, idsToRemove: string[]) => {
     const cleanSet = new Set(idsToRemove.filter(Boolean));
     if (cleanSet.size === 0) return;
+    const category = mapLegacyKeyToCategory(storageKey);
+    setSyncTombstones((prev) => {
+      let changed = false;
+      const nextCat = { ...prev[category] };
+      cleanSet.forEach((id) => {
+        if (nextCat[id]) {
+          delete nextCat[id];
+          changed = true;
+        }
+      });
+      if (!changed) return prev;
+      const next: SyncTombstones = {
+        ...prev,
+        [category]: nextCat,
+      };
+      try {
+        localStorage.setItem(TOMBSTONE_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  latestSyncDataRef.current = {
+    savedWords,
+    folders,
+    historicalMissingWords,
+    customDict,
+    savedLessons,
+    tombstones: syncTombstones,
+  };
+
+  const buildCurrentLocalDataset = (overrideTombstones?: SyncTombstones): SyncDatasetPayload => ({
+    savedWords: latestSyncDataRef.current.savedWords,
+    folders: latestSyncDataRef.current.folders,
+    historicalMissingWords: latestSyncDataRef.current.historicalMissingWords,
+    customDict: latestSyncDataRef.current.customDict,
+    savedLessons: latestSyncDataRef.current.savedLessons,
+    tombstones: overrideTombstones || latestSyncDataRef.current.tombstones,
+  });
+
+  const applyDatasetToApp = (
+    dataset: SyncDatasetPayload,
+    nextTombstones: SyncTombstones,
+    uid?: string
+  ) => {
+    const sanitizedLessons = sanitizeSavedLessons(dataset.savedLessons || []);
+    const cleanPayload: SyncDatasetPayload = {
+      savedWords: dataset.savedWords || [],
+      folders: dataset.folders || [],
+      historicalMissingWords: dataset.historicalMissingWords || [],
+      customDict: dataset.customDict || {},
+      savedLessons: sanitizedLessons,
+      tombstones: nextTombstones,
+    };
+
+    isApplyingRemoteRef.current = true;
+    const nextDataHash = computeSyncDataHash(cleanPayload, { excludeSampleWords: true });
+    const nextGravesHash = computeTombstonesHash(nextTombstones);
+    persistBaseHashes(uid, nextDataHash, nextGravesHash);
+
+    setSavedWords(cleanPayload.savedWords);
+    localStorage.setItem("saved_chinese_words", JSON.stringify(cleanPayload.savedWords));
+
+    setFolders(cleanPayload.folders);
+    localStorage.setItem("saved_chinese_folders", JSON.stringify(cleanPayload.folders));
+
+    setHistoricalMissingWords(cleanPayload.historicalMissingWords);
+    localStorage.setItem("historical_missing_words", JSON.stringify(cleanPayload.historicalMissingWords));
+
+    setCustomDict(cleanPayload.customDict);
+    localStorage.setItem("custom_chinese_dictionary", JSON.stringify(cleanPayload.customDict));
+
+    setSavedLessons(sanitizedLessons);
+    localStorage.setItem("saved_chinese_lessons", JSON.stringify(sanitizedLessons));
+
+    setSyncTombstones(nextTombstones);
     try {
-      const existing = readStorageJson<string[]>(storageKey, []);
-      if (!Array.isArray(existing) || existing.length === 0) return;
-      const next = existing.filter(id => !cleanSet.has(id));
-      localStorage.setItem(storageKey, JSON.stringify(next));
+      localStorage.setItem(TOMBSTONE_STORAGE_KEY, JSON.stringify(nextTombstones));
     } catch {}
+
+    latestSyncDataRef.current = cleanPayload;
+    setSyncWordCount(cleanPayload.savedWords.length);
+    setSyncLessonCount(sanitizedLessons.length);
+    setSyncLessonProgress(sanitizedLessons.length);
+
+    setTimeout(() => {
+      isApplyingRemoteRef.current = false;
+    }, 60);
+  };
+
+  const pauseAutoPushForConflict = (conflict: SyncConflictReport) => {
+    if (autoSyncTimeoutRef.current) {
+      clearTimeout(autoSyncTimeoutRef.current);
+      autoSyncTimeoutRef.current = null;
+    }
+    if (autoSyncAbortControllerRef.current) {
+      autoSyncAbortControllerRef.current.abort();
+      autoSyncAbortControllerRef.current = null;
+    }
+    isConflictPausedRef.current = true;
+    setActiveConflict(conflict);
+    setDeferredConflict(conflict);
+    setSyncStatus('conflict');
+  };
+
+  const pushDatasetToCloud = async (
+    uid: string,
+    payload: SyncDatasetPayload,
+    tombstones: SyncTombstones,
+    signal?: AbortSignal,
+    forceFullChunks: boolean = false
+  ) => {
+    const cleanDataHash = computeSyncDataHash(payload, { excludeSampleWords: true });
+    const cleanGravesHash = computeTombstonesHash(tombstones);
+    await syncDataToFirestore(
+      {
+        ...payload,
+        tombstones,
+      },
+      signal,
+      (progress, total) => {
+        setSyncProgress(progress);
+        setSyncWordCount(total);
+      },
+      (done, total) => {
+        setSyncLessonProgress(done);
+        setSyncLessonCount(total);
+      },
+      {
+        clientId: syncClientIdRef.current,
+        forceFullChunks,
+        tombstones,
+      }
+    );
+    persistBaseHashes(uid, cleanDataHash, cleanGravesHash);
+  };
+
+  const processIncomingCloudData = async (
+    user: User,
+    cloudData: Record<string, any>,
+    source: 'initial' | 'realtime' | 'manual',
+    signal?: AbortSignal
+  ): Promise<'synced_pull' | 'synced_push' | 'unchanged' | 'conflict'> => {
+    const localFromDiskOrRef: SyncDatasetPayload =
+      source === 'initial'
+        ? {
+            savedWords: readStorageJson<SavedWord[]>("saved_chinese_words", []),
+            folders: readStorageJson<Folder[]>("saved_chinese_folders", []),
+            historicalMissingWords: readStorageJson<Token[]>("historical_missing_words", []),
+            customDict: readStorageJson<Record<string, Partial<Token>>>("custom_chinese_dictionary", {}),
+            savedLessons: readStorageJson<SavedLesson[]>("saved_chinese_lessons", []),
+            tombstones: loadTombstonesFromStorage(),
+          }
+        : buildCurrentLocalDataset();
+
+    const cloudGraves = normalizeSyncTombstones(cloudData.tombstones || cloudData.syncMeta?.graves);
+    const rawCloudPayload: SyncDatasetPayload = {
+      savedWords: Array.isArray(cloudData.savedWords) ? cloudData.savedWords : [],
+      folders: [...(cloudData.folders || []), ...(cloudData.lessonFolders || [])],
+      historicalMissingWords: cloudData.historicalMissingWords || [],
+      customDict: cloudData.customDict || {},
+      savedLessons: Array.isArray(cloudData.savedLessons) ? cloudData.savedLessons : [],
+      tombstones: cloudGraves,
+    };
+
+    const storedBase =
+      source === 'initial'
+        ? readStoredBaseHashes(user.uid).dataHash
+        : baseDataHashRef.current;
+
+    const conflict = detectSyncConflict({
+      local: localFromDiskOrRef,
+      cloud: rawCloudPayload,
+      baseDataHash: storedBase,
+      source,
+    });
+
+    if (conflict) {
+      pauseAutoPushForConflict(conflict);
+      return 'conflict';
+    }
+
+    const combinedGraves = mergeTombstones(localFromDiskOrRef.tombstones, rawCloudPayload.tombstones);
+    const cloudHasContent =
+      rawCloudPayload.savedWords.length > 0 ||
+      rawCloudPayload.folders.length > 0 ||
+      rawCloudPayload.savedLessons.length > 0 ||
+      rawCloudPayload.historicalMissingWords.length > 0 ||
+      Object.keys(rawCloudPayload.customDict || {}).length > 0;
+
+    const strippedLocal: SyncDatasetPayload = {
+      ...localFromDiskOrRef,
+      savedWords: cloudHasContent
+        ? localFromDiskOrRef.savedWords.filter((w) => !isUntouchedSampleWord(w))
+        : localFromDiskOrRef.savedWords,
+    };
+
+    const { dataset: effLocal } = applyTombstonesToDataset(strippedLocal, combinedGraves);
+    const { dataset: effCloud } = applyTombstonesToDataset(rawCloudPayload, combinedGraves);
+
+    const localHash = computeSyncDataHash(effLocal, { excludeSampleWords: true });
+    const cloudHash = computeSyncDataHash(effCloud, { excludeSampleWords: true });
+    const gravesHash = computeTombstonesHash(combinedGraves);
+    const cloudRawHash = computeSyncDataHash(rawCloudPayload, { excludeSampleWords: true });
+    const cloudRawGravesHash = computeTombstonesHash(rawCloudPayload.tombstones);
+
+    const localIsEmpty =
+      effLocal.savedWords.length === 0 &&
+      effLocal.folders.length === 0 &&
+      effLocal.savedLessons.length === 0 &&
+      effLocal.historicalMissingWords.length === 0 &&
+      Object.keys(effLocal.customDict).length === 0;
+    const cloudIsEmpty = !cloudHasContent;
+
+    // Case 1: Cloud empty -> upload local
+    if (cloudIsEmpty) {
+      await pushDatasetToCloud(user.uid, effLocal, combinedGraves, signal);
+      applyDatasetToApp(effLocal, combinedGraves, user.uid);
+      return 'synced_push';
+    }
+
+    // Case 2: Cloud unchanged while local modified -> fast-forward push local to Cloud
+    if (storedBase && cloudHash === storedBase && localHash !== storedBase) {
+      await pushDatasetToCloud(user.uid, effLocal, combinedGraves, signal);
+      applyDatasetToApp(effLocal, combinedGraves, user.uid);
+      return 'synced_push';
+    }
+
+    // Case 3: Identical data and no unpushed tombstones
+    if (
+      localHash === cloudHash &&
+      source !== 'initial' &&
+      baseDataHashRef.current === cloudHash &&
+      baseGravesHashRef.current === gravesHash &&
+      gravesHash === cloudRawGravesHash
+    ) {
+      return 'unchanged';
+    }
+
+    // Case 4: Fast-forward pull Cloud (or clean initial apply when local empty/base)
+    const { folders: cleanFolders, idRemap: folderIdRemap } = mergeFoldersWithRemap(
+      [],
+      effCloud.folders,
+      Object.keys(combinedGraves.folders)
+    );
+    const cleanWords = remapSavedWordsFolders(effCloud.savedWords, folderIdRemap, Object.keys(combinedGraves.folders));
+    const cleanLessons = remapLessonsFolders(effCloud.savedLessons, folderIdRemap, Object.keys(combinedGraves.folders));
+
+    const nextDataset: SyncDatasetPayload = {
+      savedWords: cleanWords,
+      folders: cleanFolders,
+      historicalMissingWords: effCloud.historicalMissingWords,
+      customDict: effCloud.customDict,
+      savedLessons: cleanLessons,
+      tombstones: combinedGraves,
+    };
+
+    const currentLocalHash = computeSyncDataHash(localFromDiskOrRef, { excludeSampleWords: true });
+    const currentGravesHash = computeTombstonesHash(localFromDiskOrRef.tombstones);
+    const nextHash = computeSyncDataHash(nextDataset, { excludeSampleWords: true });
+    const nextGravesHash = computeTombstonesHash(combinedGraves);
+
+    if (source === 'initial' || currentLocalHash !== nextHash || currentGravesHash !== nextGravesHash || !localIsEmpty) {
+      applyDatasetToApp(nextDataset, combinedGraves, user.uid);
+    } else {
+      persistBaseHashes(user.uid, nextHash, nextGravesHash);
+    }
+
+    // Propagate cleaned tombstones or unified folders back to Cloud if Cloud lacked local graves or duplicate cleanup
+    if (nextHash !== cloudRawHash || nextGravesHash !== cloudRawGravesHash) {
+      await pushDatasetToCloud(user.uid, nextDataset, combinedGraves, signal);
+      return 'synced_push';
+    }
+
+    return currentLocalHash !== nextHash ? 'synced_pull' : 'unchanged';
   };
 
   const getFolderDescendantsSafe = (rootId: string): string[] => {
@@ -469,11 +891,53 @@ export default function App() {
   };
 
 useEffect(() => {
+    const attachRealtimeListener = (user: User, initialRevision?: number, initialChecksum?: string) => {
+      if (realtimeUnsubRef.current) {
+        realtimeUnsubRef.current();
+        realtimeUnsubRef.current = null;
+      }
+      setRealtimeConnected(true);
+      realtimeUnsubRef.current = subscribeToUserCloudData(user.uid, {
+        clientId: syncClientIdRef.current,
+        initialMetaRevision: initialRevision,
+        initialMetaChecksum: initialChecksum,
+        onCloudUpdate: async ({ cloudData, stats }) => {
+          setCloudStats(stats);
+          if (!initialLoadCompletedRef.current) return;
+          try {
+            const outcome = await processIncomingCloudData(user, cloudData, 'realtime');
+            if (outcome === 'synced_pull' || outcome === 'synced_push') {
+              setLastSyncTime(new Date());
+              setSyncError(null);
+              setSyncNotice('Đã đồng bộ trực tiếp thay đổi từ thiết bị khác');
+              setSyncStatus(outcome === 'synced_pull' ? 'success_pull' : 'success_push');
+              setTimeout(() => {
+                setSyncStatus((prev) => (prev === 'success_pull' || prev === 'success_push' ? 'idle' : prev));
+                setSyncNotice(null);
+              }, 3500);
+            }
+          } catch (err: any) {
+            if (err?.message !== 'Aborted') {
+              console.warn('Realtime cloud sync error:', err?.message || err);
+            }
+          }
+        },
+        onError: (err: any) => {
+          console.warn('Firestore realtime subscription warning:', err?.message || err);
+          setRealtimeConnected(false);
+        },
+      });
+    };
+
     const unsubscribe = initAuth(
       async (user) => {
         setCurrentUser(user);
         setAuthError(null);
         setSyncError(null);
+        setSyncNotice(null);
+        isConflictPausedRef.current = false;
+        setActiveConflict(null);
+        setDeferredConflict(null);
         setSyncStatus('pulling');
         setSyncProgress(0);
         setSyncWordCount(0);
@@ -495,106 +959,18 @@ useEffect(() => {
               },
             }
           );
-          if (!cloudData) return; // Prevent overwriting if cloudData is unexpectedly null due to some error handled elsewhere
-          
-          // Trộn dữ liệu local với cloud khi khởi động
-          const localWords = readStorageJson<SavedWord[]>("saved_chinese_words", []);
-          const localFolders = readStorageJson<Folder[]>("saved_chinese_folders", []);
-          const localMissing = readStorageJson<Token[]>("historical_missing_words", []);
-          const localDict = readStorageJson<Record<string, Partial<Token>>>("custom_chinese_dictionary", {});
-          const localLessons = readStorageJson<SavedLesson[]>("saved_chinese_lessons", []);
-          const deletedIds = readStorageJson<string[]>("deleted_word_ids", []);
-          const deletedFolderIds = readStorageJson<string[]>("deleted_folder_ids", []);
-          const deletedLessonIds = readStorageJson<string[]>("deleted_lesson_ids", []);
+          if (!cloudData) return;
 
-          const meaningfulLocalWords = localWords.filter((w) => !isUntouchedSampleWord(w));
-          const hasMeaningfulLocalData =
-            meaningfulLocalWords.length > 0 ||
-            localFolders.length > 0 ||
-            localLessons.length > 0 ||
-            Object.keys(localDict).length > 0 ||
-            localMissing.length > 0 ||
-            deletedIds.length > 0 ||
-            deletedFolderIds.length > 0 ||
-            deletedLessonIds.length > 0;
-
-          // Chỉ gộp nếu cloud có dữ liệu để tránh xóa cloud khi cloud chưa có
-          if (Object.keys(cloudData).length > 0) {
-            const mergedSavedWords = mergeSavedWords(localWords, cloudData.savedWords || [], deletedIds);
-            
-            // Migrate legacy lessonFolders if they exist in cloud
-            const legacyCloudLessonFolders = cloudData.lessonFolders || [];
-            const mergedFolders = mergeFolders(localFolders, [...(cloudData.folders || []), ...legacyCloudLessonFolders], deletedFolderIds);
-            
-            const mergedMissingWords = mergeMissingWords(localMissing, cloudData.historicalMissingWords || []);
-            const mergedCustomDict = mergeCustomDict(localDict, cloudData.customDict || {});
-            
-            const mergedLessons = mergeLessons(localLessons, cloudData.savedLessons || [], deletedLessonIds);
-            const sanitizedLessons = sanitizeSavedLessons(mergedLessons);
-
-            setSavedWords(mergedSavedWords);
-            localStorage.setItem("saved_chinese_words", JSON.stringify(mergedSavedWords));
-            
-            setFolders(mergedFolders);
-            localStorage.setItem("saved_chinese_folders", JSON.stringify(mergedFolders));
-            
-            setHistoricalMissingWords(mergedMissingWords);
-            localStorage.setItem("historical_missing_words", JSON.stringify(mergedMissingWords));
-            
-            setCustomDict(mergedCustomDict);
-            localStorage.setItem("custom_chinese_dictionary", JSON.stringify(mergedCustomDict));
-
-            setSavedLessons(sanitizedLessons);
-            localStorage.setItem("saved_chinese_lessons", JSON.stringify(sanitizedLessons));
-
-            // Chỉ đẩy ngược lên Cloud khi thiết bị này thực sự có dữ liệu/thay đổi cục bộ (tránh ghi đè Cloud từ trình duyệt mới chỉ có từ mẫu)
-            if (hasMeaningfulLocalData) {
-              await syncDataToFirestore({
-                savedWords: mergedSavedWords,
-                folders: mergedFolders,
-                historicalMissingWords: mergedMissingWords,
-                customDict: mergedCustomDict,
-                savedLessons: sanitizedLessons
-              }, syncAbortControllerRef.current.signal, (progress, total) => {
-                setSyncProgress(progress);
-                setSyncWordCount(total);
-              }, (done, total) => {
-                setSyncLessonProgress(done);
-                setSyncLessonCount(total);
-              });
-              localStorage.removeItem("deleted_word_ids");
-              localStorage.removeItem("deleted_folder_ids");
-              localStorage.removeItem("deleted_lesson_ids");
-            }
-
-            setSyncWordCount(mergedSavedWords.length);
-            setSyncLessonCount(sanitizedLessons.length);
-            setSyncLessonProgress(sanitizedLessons.length);
-          } else {
-            // Nếu cloud chưa có dữ liệu (user mới tinh), đồng bộ dữ liệu local lên cloud
-            await syncDataToFirestore({
-              savedWords: localWords,
-              folders: localFolders,
-              historicalMissingWords: localMissing,
-              customDict: localDict,
-              savedLessons: localLessons
-            }, syncAbortControllerRef.current.signal, (progress, total) => {
-              setSyncProgress(progress);
-              setSyncWordCount(total);
-            }, (done, total) => {
-              setSyncLessonProgress(done);
-              setSyncLessonCount(total);
-            });
-            localStorage.removeItem("deleted_word_ids");
-            localStorage.removeItem("deleted_folder_ids");
-            localStorage.removeItem("deleted_lesson_ids");
-            setSyncWordCount(localWords.length);
-            setSyncLessonCount(localLessons.length);
-            setSyncLessonProgress(localLessons.length);
+          const outcome = await processIncomingCloudData(user, cloudData, 'initial', syncAbortControllerRef.current.signal);
+          if (outcome !== 'conflict') {
+            setLastSyncTime(new Date());
+            setSyncStatus(outcome === 'synced_push' ? 'success_push' : 'success_pull');
+            setTimeout(() => {
+              setSyncStatus((prev) => (prev === 'success_pull' || prev === 'success_push' ? 'idle' : prev));
+            }, 3000);
           }
-          setLastSyncTime(new Date());
-          setSyncStatus('success_pull');
-          setTimeout(() => setSyncStatus('idle'), 3000);
+
+          attachRealtimeListener(user, cloudData?.syncMeta?.revision, cloudData?.syncMeta?.checksum);
         } catch (error: any) {
           setSyncStatus('idle');
           if (error.message === "Aborted") return;
@@ -606,28 +982,56 @@ useEffect(() => {
           } else {
             setSyncError(`Lỗi đồng bộ Cloud: ${error?.message || "Không xác định"}`);
           }
+          // Still attach realtime listener so changes sync automatically when network returns
+          attachRealtimeListener(user);
         } finally {
           syncAbortControllerRef.current = null;
           initialLoadCompletedRef.current = true;
         }
       },
       () => {
+        if (realtimeUnsubRef.current) {
+          realtimeUnsubRef.current();
+          realtimeUnsubRef.current = null;
+        }
+        setRealtimeConnected(false);
         setCurrentUser(null);
+        setActiveConflict(null);
+        setDeferredConflict(null);
+        isConflictPausedRef.current = false;
         initialLoadCompletedRef.current = true;
       }
     );
-    return () => unsubscribe();
+    return () => {
+      unsubscribe();
+      if (realtimeUnsubRef.current) {
+        realtimeUnsubRef.current();
+        realtimeUnsubRef.current = null;
+      }
+    };
   }, []);
 
-  // Auto-sync effect
+  // Auto-sync delta effect (fast realtime propagation + echo loop guard + paused during conflict)
   useEffect(() => {
     if (!initialLoadCompletedRef.current || !currentUser) return;
+    if (isApplyingRemoteRef.current) return;
+    if (isConflictPausedRef.current || activeConflict || deferredConflict) return;
+
+    const currentPayload = buildCurrentLocalDataset();
+    const currentDataHash = computeSyncDataHash(currentPayload, { excludeSampleWords: true });
+    const currentGravesHash = computeTombstonesHash(syncTombstones);
+
+    // Skip if nothing persistent changed (e.g. caching lesson tokens locally does not change sync hash)
+    if (currentDataHash === baseDataHashRef.current && currentGravesHash === baseGravesHashRef.current) {
+      return;
+    }
 
     if (autoSyncTimeoutRef.current) {
       clearTimeout(autoSyncTimeoutRef.current);
     }
-    
+
     autoSyncTimeoutRef.current = setTimeout(() => {
+      if (isConflictPausedRef.current || isApplyingRemoteRef.current) return;
       if (autoSyncAbortControllerRef.current) {
         autoSyncAbortControllerRef.current.abort();
       }
@@ -640,44 +1044,41 @@ useEffect(() => {
       setSyncLessonProgress(0);
       setSyncLessonCount(savedLessons.length);
       setSyncStatus('pushing');
-      syncDataToFirestore({
-        savedWords,
-        folders,
-        historicalMissingWords,
-        customDict,
-        savedLessons
-      }, controller.signal, (progress, total) => {
-        setSyncProgress(progress);
-        setSyncWordCount(total);
-      }, (done, total) => {
-        setSyncLessonProgress(done);
-        setSyncLessonCount(total);
-      }).then(() => {
-        localStorage.removeItem("deleted_word_ids"); // Clear tombstones on successful sync
-        localStorage.removeItem("deleted_folder_ids");
-        localStorage.removeItem("deleted_lesson_ids");
-        setSyncWordCount(savedWords.length);
-        setSyncLessonCount(savedLessons.length);
-        setSyncLessonProgress(savedLessons.length);
-        setLastSyncTime(new Date());
-        setSyncStatus('success_push');
-        setTimeout(() => setSyncStatus('idle'), 3000);
-      }).catch(e => {
-        if (e?.message === "Aborted") return;
-        console.warn("Auto-sync failed:", e);
-        setSyncStatus('idle');
-        if (e?.message === "QuotaExceeded") {
-          setSyncError("Tự động tải lên thất bại: Đã hết hạn mức đồng bộ Firestore miễn phí hôm nay.");
-        } else {
-          setSyncError(`Tự động đồng bộ lên Cloud thất bại: ${e?.message || "Lỗi mạng hoặc giới hạn dữ liệu."}`);
-        }
-      }).finally(() => {
-        if (autoSyncAbortControllerRef.current === controller) {
-          autoSyncAbortControllerRef.current = null;
-        }
-      });
-    }, 2000);
-  }, [savedWords, folders, historicalMissingWords, customDict, savedLessons, currentUser]);
+
+      pushDatasetToCloud(currentUser.uid, currentPayload, syncTombstones, controller.signal, false)
+        .then(() => {
+          setSyncWordCount(currentPayload.savedWords.length);
+          setSyncLessonCount(currentPayload.savedLessons.length);
+          setSyncLessonProgress(currentPayload.savedLessons.length);
+          setLastSyncTime(new Date());
+          setSyncStatus('success_push');
+          setTimeout(() => {
+            setSyncStatus((prev) => (prev === 'success_push' ? 'idle' : prev));
+          }, 2500);
+        })
+        .catch((e) => {
+          if (e?.message === "Aborted") return;
+          console.warn("Auto-sync failed:", e);
+          setSyncStatus(isConflictPausedRef.current ? 'conflict' : 'idle');
+          if (e?.message === "QuotaExceeded") {
+            setSyncError("Tự động tải lên thất bại: Đã hết hạn mức đồng bộ Firestore miễn phí hôm nay.");
+          } else {
+            setSyncError(`Tự động đồng bộ lên Cloud thất bại: ${e?.message || "Lỗi mạng hoặc giới hạn dữ liệu."}`);
+          }
+        })
+        .finally(() => {
+          if (autoSyncAbortControllerRef.current === controller) {
+            autoSyncAbortControllerRef.current = null;
+          }
+        });
+    }, 800);
+
+    return () => {
+      if (autoSyncTimeoutRef.current) {
+        clearTimeout(autoSyncTimeoutRef.current);
+      }
+    };
+  }, [savedWords, folders, historicalMissingWords, customDict, savedLessons, syncTombstones, currentUser, activeConflict, deferredConflict]);
 
   // Initialize and load saved words
   useEffect(() => {
@@ -1154,9 +1555,133 @@ useEffect(() => {
   };
 
   // Segment Chinese text utilizing the local server endpoint
-  const handlePushToCloud = async () => {
+  const handleAnkiSyncNow = async () => {
+    if (!currentUser) return;
+    if (activeConflict || deferredConflict) {
+      setActiveConflict(activeConflict || deferredConflict);
+      return;
+    }
+    setSyncError(null);
+    setSyncNotice(null);
+    setSyncProgress(0);
+    setSyncWordCount(savedWords.length > 0 ? savedWords.length : 50);
+    setSyncLessonProgress(0);
+    setSyncLessonCount(savedLessons.length);
+    setSyncStatus('pulling');
+    syncAbortControllerRef.current = new AbortController();
+    try {
+      const cloudData = await fetchDataFromFirestore(
+        syncAbortControllerRef.current.signal,
+        (progress, total) => {
+          setSyncProgress(progress);
+          setSyncWordCount(total);
+        },
+        {
+          includeLegacyWordsSubcollection: true,
+          onStats: (stats) => setCloudStats(stats),
+          onLessonProgress: (done, total) => {
+            setSyncLessonProgress(done);
+            setSyncLessonCount(total);
+          },
+        }
+      );
+      if (!cloudData) {
+        throw new Error("Không đọc được dữ liệu từ Cloud.");
+      }
+
+      const outcome = await processIncomingCloudData(currentUser, cloudData, 'manual', syncAbortControllerRef.current.signal);
+      if (outcome !== 'conflict') {
+        setLastSyncTime(new Date());
+        if (outcome === 'unchanged') {
+          setSyncNotice('Mọi từ vựng, thư mục và bài học đã khớp hoàn toàn với Cloud.');
+          setSyncStatus('success_pull');
+        } else {
+          setSyncNotice(outcome === 'synced_push' ? 'Đã đẩy toàn bộ thay đổi mới lên Cloud.' : 'Đã tải các thay đổi mới từ Cloud về máy.');
+          setSyncStatus(outcome === 'synced_push' ? 'success_push' : 'success_pull');
+        }
+        setTimeout(() => {
+          setSyncStatus((prev) => (prev === 'success_pull' || prev === 'success_push' ? 'idle' : prev));
+          setSyncNotice(null);
+        }, 3500);
+      }
+    } catch (error: any) {
+      setSyncStatus(isConflictPausedRef.current ? 'conflict' : 'idle');
+      if (error?.message === "Aborted") return;
+      if (error?.message === "QuotaExceeded") {
+        const msg = "Đã đạt giới hạn dung lượng đồng bộ Cloud miễn phí hằng ngày. Dữ liệu của bạn vẫn được lưu an toàn trên máy này.";
+        setErrorMessage(msg);
+        setSyncError(msg);
+      } else {
+        const msg = "Đồng bộ thất bại: " + (error?.message || "Lỗi mạng.");
+        setErrorMessage(msg);
+        setSyncError(msg);
+      }
+    } finally {
+      syncAbortControllerRef.current = null;
+    }
+  };
+
+  const handleResolveSyncConflict = async (choice: ConflictResolutionChoice) => {
+    if (!activeConflict || !currentUser || isResolvingConflict) return;
+    const conflict = activeConflict;
+    setIsResolvingConflict(true);
+    setSyncError(null);
+    setSyncNotice(null);
+    syncAbortControllerRef.current = new AbortController();
+
+    try {
+      if (choice === 'keep_local') {
+        setSyncStatus('pushing');
+        const graves = conflict.localSnapshot.tombstones || syncTombstones;
+        await pushDatasetToCloud(currentUser.uid, conflict.localSnapshot, graves, syncAbortControllerRef.current.signal, true);
+        applyDatasetToApp(conflict.localSnapshot, graves, currentUser.uid);
+        setSyncStatus('success_push');
+        setSyncNotice('Đã giữ bản trên máy này và cập nhật toàn bộ lên Cloud.');
+      } else if (choice === 'keep_cloud') {
+        setSyncStatus('pulling');
+        savePreSyncAutoBackup(conflict.localSnapshot, 'Trước khi giữ bản từ Cloud');
+        const cloudGraves = conflict.cloudSnapshot.tombstones || syncTombstones;
+        applyDatasetToApp(conflict.cloudSnapshot, cloudGraves, currentUser.uid);
+        await pushDatasetToCloud(currentUser.uid, conflict.cloudSnapshot, cloudGraves, syncAbortControllerRef.current.signal, false);
+        setSyncStatus('success_pull');
+        setSyncNotice('Đã giữ bản trên Cloud và lưu bản dự phòng dữ liệu cũ trên máy.');
+      } else {
+        setSyncStatus('pushing');
+        savePreSyncAutoBackup(conflict.localSnapshot, 'Trước khi gộp tự động 2 thiết bị');
+        const { merged, tombstones: mergedGraves } = mergeSyncDatasets(conflict.localSnapshot, conflict.cloudSnapshot);
+        await pushDatasetToCloud(currentUser.uid, merged, mergedGraves, syncAbortControllerRef.current.signal, false);
+        applyDatasetToApp(merged, mergedGraves, currentUser.uid);
+        setSyncStatus('success_push');
+        setSyncNotice('Đã gộp thông minh dữ liệu của cả 2 thiết bị và đồng bộ xong.');
+      }
+
+      isConflictPausedRef.current = false;
+      setActiveConflict(null);
+      setDeferredConflict(null);
+      setLastSyncTime(new Date());
+      setTimeout(() => {
+        setSyncStatus((prev) => (prev === 'success_pull' || prev === 'success_push' ? 'idle' : prev));
+        setSyncNotice(null);
+      }, 4000);
+    } catch (error: any) {
+      if (error?.message !== "Aborted") {
+        const msg = error?.message === "QuotaExceeded"
+          ? "Không thể hoàn tất xử lý xung đột do hết hạn mức Cloud hôm nay."
+          : `Xử lý xung đột thất bại: ${error?.message || "Lỗi mạng."}`;
+        setErrorMessage(msg);
+        setSyncError(msg);
+      }
+      setSyncStatus('conflict');
+    } finally {
+      setIsResolvingConflict(false);
+      syncAbortControllerRef.current = null;
+    }
+  };
+
+  const executeForcePushToCloud = async () => {
     if (!currentUser) return;
     setSyncError(null);
+    setSyncNotice(null);
     setSyncProgress(0);
     setSyncWordCount(savedWords.length);
     setSyncLessonProgress(0);
@@ -1164,31 +1689,24 @@ useEffect(() => {
     setSyncStatus('pushing');
     syncAbortControllerRef.current = new AbortController();
     try {
-      await syncDataToFirestore({
-        savedWords,
-        folders,
-        historicalMissingWords,
-        customDict,
-        savedLessons
-      }, syncAbortControllerRef.current.signal, (progress, total) => {
-        setSyncProgress(progress);
-        setSyncWordCount(total);
-      }, (done, total) => {
-        setSyncLessonProgress(done);
-        setSyncLessonCount(total);
-      });
-      localStorage.removeItem("deleted_word_ids"); // Clear tombstones on successful sync
-      localStorage.removeItem("deleted_folder_ids");
-      localStorage.removeItem("deleted_lesson_ids");
+      const localDataset = buildCurrentLocalDataset();
+      await pushDatasetToCloud(currentUser.uid, localDataset, syncTombstones, syncAbortControllerRef.current.signal, true);
+      isConflictPausedRef.current = false;
+      setActiveConflict(null);
+      setDeferredConflict(null);
       setSyncWordCount(savedWords.length);
       setSyncLessonCount(savedLessons.length);
       setSyncLessonProgress(savedLessons.length);
       setLastSyncTime(new Date());
+      setSyncNotice('Đã ép tải toàn bộ dữ liệu từ máy này lên Cloud.');
       setSyncStatus('success_push');
-      setTimeout(() => setSyncStatus('idle'), 3000);
+      setTimeout(() => {
+        setSyncStatus((prev) => (prev === 'success_push' ? 'idle' : prev));
+        setSyncNotice(null);
+      }, 3500);
     } catch (error: any) {
       if (error?.message === "Aborted") {
-        setSyncStatus('idle');
+        setSyncStatus(isConflictPausedRef.current ? 'conflict' : 'idle');
         return;
       }
       console.warn("Lỗi tải lên:", error.message);
@@ -1201,15 +1719,27 @@ useEffect(() => {
         setErrorMessage(msg);
         setSyncError(msg);
       }
-      setSyncStatus('idle');
+      setSyncStatus(isConflictPausedRef.current ? 'conflict' : 'idle');
     } finally {
       syncAbortControllerRef.current = null;
     }
   };
 
-  const handlePullFromCloud = async () => {
+  const handlePushToCloud = () => {
+    if (!currentUser) return;
+    setConfirmAction({
+      title: "Ép tải lên Cloud (Đồng bộ 1 chiều)",
+      message: "Thao tác này sẽ lấy toàn bộ từ vựng, thư mục và bài học hiện tại trên máy này ghi đè lên Cloud. Dữ liệu chỉ có trên máy khác (chưa kéo về) sẽ bị thay thế.",
+      onConfirm: () => {
+        void executeForcePushToCloud();
+      },
+    });
+  };
+
+  const executeForcePullFromCloud = async () => {
     if (!currentUser) return;
     setSyncError(null);
+    setSyncNotice(null);
     setSyncProgress(0);
     setSyncWordCount(savedWords.length > 0 ? savedWords.length : 50);
     setSyncLessonProgress(0);
@@ -1235,41 +1765,40 @@ useEffect(() => {
       if (!cloudData) {
         throw new Error("Không có dữ liệu trên cloud.");
       }
-      
-      const deletedIds = readStorageJson<string[]>("deleted_word_ids", []);
-      const deletedFolderIds = readStorageJson<string[]>("deleted_folder_ids", []);
-      const deletedLessonIds = readStorageJson<string[]>("deleted_lesson_ids", []);
-      const legacyCloudLessonFolders = cloudData.lessonFolders || [];
 
-      const newSavedWords = mergeSavedWords(savedWords, cloudData.savedWords || [], deletedIds);
-      const newFolders = mergeFolders(folders, [...(cloudData.folders || []), ...legacyCloudLessonFolders], deletedFolderIds);
-      const newMissingWords = mergeMissingWords(historicalMissingWords, cloudData.historicalMissingWords || []);
-      const newCustomDict = mergeCustomDict(customDict, cloudData.customDict || {});
-      const newSavedLessons = sanitizeSavedLessons(mergeLessons(savedLessons, cloudData.savedLessons || [], deletedLessonIds));
+      savePreSyncAutoBackup(buildCurrentLocalDataset(), 'Trước khi ép tải từ Cloud về máy');
 
-      setSavedWords(newSavedWords);
-      localStorage.setItem("saved_chinese_words", JSON.stringify(newSavedWords));
-      
-      setFolders(newFolders);
-      localStorage.setItem("saved_chinese_folders", JSON.stringify(newFolders));
-      
-      setHistoricalMissingWords(newMissingWords);
-      localStorage.setItem("historical_missing_words", JSON.stringify(newMissingWords));
-      
-      setCustomDict(newCustomDict);
-      localStorage.setItem("custom_chinese_dictionary", JSON.stringify(newCustomDict));
+      const cloudGraves = normalizeSyncTombstones(cloudData.tombstones || cloudData.syncMeta?.graves);
+      const { folders: nextFolders, idRemap: folderIdRemap } = mergeFoldersWithRemap(
+        [],
+        [...(cloudData.folders || []), ...(cloudData.lessonFolders || [])],
+        Object.keys(cloudGraves.folders)
+      );
+      const cleanCloudDataset: SyncDatasetPayload = applyTombstonesToDataset(
+        {
+          savedWords: remapSavedWordsFolders(cloudData.savedWords || [], folderIdRemap, Object.keys(cloudGraves.folders)),
+          folders: nextFolders,
+          historicalMissingWords: cloudData.historicalMissingWords || [],
+          customDict: cloudData.customDict || {},
+          savedLessons: remapLessonsFolders(cloudData.savedLessons || [], folderIdRemap, Object.keys(cloudGraves.folders)),
+          tombstones: cloudGraves,
+        },
+        cloudGraves
+      ).dataset;
 
-      setSavedLessons(newSavedLessons);
-      localStorage.setItem("saved_chinese_lessons", JSON.stringify(newSavedLessons));
-      
-      setSyncWordCount(newSavedWords.length);
-      setSyncLessonCount(newSavedLessons.length);
-      setSyncLessonProgress(newSavedLessons.length);
+      isConflictPausedRef.current = false;
+      setActiveConflict(null);
+      setDeferredConflict(null);
+      applyDatasetToApp(cleanCloudDataset, cloudGraves, currentUser.uid);
       setLastSyncTime(new Date());
+      setSyncNotice('Đã tải bản từ Cloud thay thế máy này (đã lưu bản dự phòng trước đó).');
       setSyncStatus('success_pull');
-      setTimeout(() => setSyncStatus('idle'), 3000);
+      setTimeout(() => {
+        setSyncStatus((prev) => (prev === 'success_pull' ? 'idle' : prev));
+        setSyncNotice(null);
+      }, 3500);
     } catch (error: any) {
-      setSyncStatus('idle');
+      setSyncStatus(isConflictPausedRef.current ? 'conflict' : 'idle');
       if (error.message === "Aborted") return;
       console.warn("Lỗi tải về:", error.message);
       if (error?.message === "QuotaExceeded") {
@@ -1283,6 +1812,56 @@ useEffect(() => {
       }
     } finally {
       syncAbortControllerRef.current = null;
+    }
+  };
+
+  const handlePullFromCloud = () => {
+    if (!currentUser) return;
+    setConfirmAction({
+      title: "Ép tải từ Cloud về máy (Đồng bộ 1 chiều)",
+      message: "Thao tác này sẽ thay thế dữ liệu hiện trên máy bằng đúng dữ liệu đang lưu trên Cloud (ứng dụng sẽ tự lưu bản dự phòng cục bộ trước khi thay thế).",
+      onConfirm: () => {
+        void executeForcePullFromCloud();
+      },
+    });
+  };
+
+  const handleRestorePreSyncBackup = () => {
+    try {
+      const raw = localStorage.getItem(PRE_SYNC_BACKUP_KEY);
+      if (!raw) {
+        setBackupMessage("Không tìm thấy bản dự phòng trước đồng bộ.");
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      if (!parsed?.dataset) {
+        setBackupMessage("Bản dự phòng không hợp lệ.");
+        return;
+      }
+      const restored = parsed.dataset as SyncDatasetPayload;
+      setConfirmAction({
+        title: "Khôi phục dữ liệu trước khi đồng bộ",
+        message: `Khôi phục trạng thái lúc ${new Date(parsed.savedAt).toLocaleString('vi-VN')} (${restored.savedWords?.length || 0} từ, ${restored.savedLessons?.length || 0} bài học)?`,
+        onConfirm: () => {
+          const graves = restored.tombstones || syncTombstones;
+          const sanitized = sanitizeSavedLessons(restored.savedLessons || []);
+          setSavedWords(restored.savedWords || []);
+          localStorage.setItem("saved_chinese_words", JSON.stringify(restored.savedWords || []));
+          setFolders(restored.folders || []);
+          localStorage.setItem("saved_chinese_folders", JSON.stringify(restored.folders || []));
+          setHistoricalMissingWords(restored.historicalMissingWords || []);
+          localStorage.setItem("historical_missing_words", JSON.stringify(restored.historicalMissingWords || []));
+          setCustomDict(restored.customDict || {});
+          localStorage.setItem("custom_chinese_dictionary", JSON.stringify(restored.customDict || {}));
+          setSavedLessons(sanitized);
+          localStorage.setItem("saved_chinese_lessons", JSON.stringify(sanitized));
+          setSyncTombstones(graves);
+          localStorage.setItem(TOMBSTONE_STORAGE_KEY, JSON.stringify(graves));
+          setBackupMessage("Đã khôi phục bản trước khi đồng bộ. Đang đồng bộ lại lên Cloud...");
+        },
+      });
+    } catch {
+      setBackupMessage("Không thể đọc bản dự phòng trước đồng bộ.");
     }
   };
 
@@ -1324,9 +1903,16 @@ useEffect(() => {
         throw new Error("File JSON không đúng định dạng sao lưu của THẢO MOCHI.");
       }
 
-      const deletedIds = readStorageJson<string[]>("deleted_word_ids", []);
-      const deletedFolderIds = readStorageJson<string[]>("deleted_folder_ids", []);
-      const deletedLessonIds = readStorageJson<string[]>("deleted_lesson_ids", []);
+      // Clear tombstones for items explicitly present inside the imported backup so backup restores them reliably
+      const importedWordKeys = (parsed.savedWords || []).flatMap((w: SavedWord) => [w?.id, w?.text].filter(Boolean) as string[]);
+      const importedFolderIds = (parsed.folders || []).map((f: Folder) => f?.id).filter(Boolean) as string[];
+      const importedLessonIds = (parsed.savedLessons || []).map((l: SavedLesson) => l?.id).filter(Boolean) as string[];
+      const importedFolderSet = new Set(importedFolderIds);
+      const deletedFolderIds = Object.keys(syncTombstones.folders).filter(id => !importedFolderSet.has(id));
+      const deletedLessonIds: string[] = [];
+      removeTombstoneIds("deleted_word_ids", importedWordKeys);
+      removeTombstoneIds("deleted_folder_ids", importedFolderIds);
+      removeTombstoneIds("deleted_lesson_ids", importedLessonIds);
 
       // Khi khôi phục từ file backup, dữ liệu từ file backup là nguồn chuẩn xác tuyệt đối (giữ nguyên isKnown, folderId,...)
       const backupWordMap = new Map<string, SavedWord>();
@@ -1337,11 +1923,21 @@ useEffect(() => {
         }
       });
       const localOnlyWords = savedWords.filter(w => !backupWordMap.has(w.id) && !backupWordMap.has(w.text));
-      const nextWords = [...(parsed.savedWords || []), ...localOnlyWords];
-      const nextFolders = mergeFolders(parsed.folders || [], folders, deletedFolderIds);
+      const { folders: nextFolders, idRemap: folderIdRemap } = mergeFoldersWithRemap(parsed.folders || [], folders, deletedFolderIds);
+      const nextWords = remapSavedWordsFolders(
+        [...(parsed.savedWords || []), ...localOnlyWords],
+        folderIdRemap,
+        deletedFolderIds
+      );
       const nextMissing = mergeMissingWords(historicalMissingWords, parsed.historicalMissingWords || []);
       const nextDict = mergeCustomDict(customDict, parsed.customDict || {});
-      const nextLessons = sanitizeSavedLessons(mergeLessons(savedLessons, parsed.savedLessons || [], deletedLessonIds));
+      const nextLessons = sanitizeSavedLessons(
+        remapLessonsFolders(
+          mergeLessons(savedLessons, parsed.savedLessons || [], deletedLessonIds),
+          folderIdRemap,
+          deletedFolderIds
+        )
+      );
 
       setSavedWords(nextWords);
       localStorage.setItem("saved_chinese_words", JSON.stringify(nextWords));
@@ -1384,7 +1980,7 @@ useEffect(() => {
       return;
     }
     const newTitle = lessonEditingTitleValue.trim();
-    const updated = savedLessons.map(l => l.id === viewingLessonId ? { ...l, title: newTitle } : l);
+    const updated = savedLessons.map(l => l.id === viewingLessonId ? { ...l, title: newTitle, updatedAt: Date.now() } : l);
     setSavedLessons(updated);
     localStorage.setItem("saved_chinese_lessons", JSON.stringify(updated));
     setIsLessonEditingTitle(false);
@@ -2653,7 +3249,7 @@ useEffect(() => {
     appendTombstoneIds("deleted_folder_ids", idsToDelete);
     
     // Clear folderId from words that were in any of these deleted folders
-    const updatedWords = savedWords.map(w => w.folderId && idsToDeleteSet.has(w.folderId) ? { ...w, folderId: null, lastModified: now } : w);
+    const updatedWords = savedWords.map(w => w.folderId && idsToDeleteSet.has(w.folderId) ? { ...w, folderId: null, folderUpdatedAt: now, lastModified: now } : w);
     saveWordsList(updatedWords);
 
     // Clear folderId from lessons that were in any of these deleted folders
@@ -2700,8 +3296,19 @@ useEffect(() => {
           </span>
         </button>
 
-        {/* Zone 3: Account & Cloud Sync Action */}
+        {/* Zone 3: Account & Anki-Style Realtime Cloud Sync Action */}
         <div className="flex items-center gap-2 shrink-0">
+          {currentUser && (syncStatus === 'conflict' || deferredConflict) && (
+            <button
+              type="button"
+              onClick={() => setActiveConflict(deferredConflict || activeConflict)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-100 hover:bg-amber-200 text-amber-800 border border-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0 animate-pulse"
+              title="Có xung đột đồng bộ — bấm để chọn bản dữ liệu cần giữ"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span className="hidden sm:inline">Xung đột đồng bộ</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setMainTab('account')}
@@ -2710,7 +3317,7 @@ useEffect(() => {
                 ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
                 : 'bg-slate-100/80 hover:bg-slate-200/70 text-slate-700 border-slate-200/80'
             }`}
-            title="Tài khoản & Đồng bộ Cloud"
+            title="Tài khoản & Đồng bộ Cloud kiểu Anki"
           >
             {currentUser?.photoURL ? (
               <img src={currentUser.photoURL} alt="Avatar" referrerPolicy="no-referrer" className="w-5 h-5 rounded-full object-cover" />
@@ -2722,8 +3329,13 @@ useEffect(() => {
             </span>
             {syncStatus === 'pushing' || syncStatus === 'pulling' ? (
               <RefreshCw className="w-3.5 h-3.5 text-indigo-600 animate-spin" />
+            ) : syncStatus === 'conflict' || deferredConflict ? (
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
             ) : currentUser ? (
-              <Cloud className="w-3.5 h-3.5 text-emerald-600 hidden sm:inline" />
+              <span className="inline-flex items-center gap-1">
+                <Cloud className="w-3.5 h-3.5 text-emerald-600 hidden sm:inline" />
+                {realtimeConnected && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" title="Realtime đang bật" />}
+              </span>
             ) : null}
           </button>
         </div>
@@ -3373,7 +3985,7 @@ useEffect(() => {
                         onClick={() => {
                           setIsLessonInlineEditing(false);
                           setSavedLessons(prev => {
-                            const updated = prev.map(l => l.id === viewingLessonId ? { ...l, text: lessonEditText, tokens: undefined } : l);
+                            const updated = prev.map(l => l.id === viewingLessonId ? { ...l, text: lessonEditText, tokens: undefined, updatedAt: Date.now() } : l);
                             localStorage.setItem("saved_chinese_lessons", JSON.stringify(updated));
                             return updated;
                           });
@@ -3526,7 +4138,7 @@ useEffect(() => {
                 const targetIdSet = new Set(wordIds);
                 const now = Date.now();
                 setSavedWords(prev => {
-                  const updated = prev.map(w => targetIdSet.has(w.id) ? { ...w, folderId, lastModified: now } : w);
+                  const updated = prev.map(w => targetIdSet.has(w.id) ? { ...w, folderId, folderUpdatedAt: now, lastModified: now } : w);
                   localStorage.setItem("saved_chinese_words", JSON.stringify(updated));
                   return updated;
                 });
@@ -3543,7 +4155,7 @@ useEffect(() => {
                       ? {
                           ...w,
                           isKnown,
-                          ...(shouldMoveToUncategorized ? { folderId: null } : {}),
+                          ...(shouldMoveToUncategorized ? { folderId: null, folderUpdatedAt: now } : {}),
                           lastModified: now,
                         }
                       : w
@@ -3554,11 +4166,18 @@ useEffect(() => {
               }}
               onUpdateWord={(id, updatedData) => {
                 let targetWordText: string | null = null;
+                const now = Date.now();
                 setSavedWords(prev => {
                   const updated = prev.map(w => {
                     if (w.id === id) {
                       targetWordText = w.text;
-                      return { ...w, ...updatedData, lastModified: Date.now() };
+                      const folderChanged = updatedData.folderId !== undefined && (updatedData.folderId ?? null) !== (w.folderId ?? null);
+                      return {
+                        ...w,
+                        ...updatedData,
+                        ...(folderChanged ? { folderUpdatedAt: updatedData.folderUpdatedAt ?? now } : {}),
+                        lastModified: now,
+                      };
                     }
                     return w;
                   });
@@ -3701,10 +4320,12 @@ useEffect(() => {
                 }
 
                 removeTombstoneIds("deleted_word_ids", [finalWordData.text]);
+                const now = Date.now();
                 const newWord = {
                   ...finalWordData,
                   id: crypto.randomUUID(),
-                  savedAt: Date.now(),
+                  savedAt: now,
+                  ...(finalWordData.folderId ? { folderUpdatedAt: now } : {}),
                   isKnown: false
                 };
                 setSavedWords(prev => {
@@ -3853,6 +4474,9 @@ useEffect(() => {
                           partOfSpeech: existingWord.partOfSpeech || wordFields.partOfSpeech,
                           hskLevel: existingWord.hskLevel || wordFields.hskLevel,
                           folderId: wordFields.folderId !== null ? wordFields.folderId : (existingWord.folderId ?? null),
+                          ...(wordFields.folderId !== null && wordFields.folderId !== (existingWord.folderId ?? null)
+                            ? { folderUpdatedAt: baseNow }
+                            : {}),
                           isKnown: typeof wordFields.isKnown === "boolean" ? wordFields.isKnown : existingWord.isKnown,
                           lastPracticeScore: wordFields.lastPracticeScore !== undefined ? wordFields.lastPracticeScore : existingWord.lastPracticeScore,
                           lastModified: baseNow,
@@ -3863,6 +4487,7 @@ useEffect(() => {
                         ...wordFields,
                         id: crypto.randomUUID(),
                         savedAt: baseNow - idx,
+                        ...(wordFields.folderId ? { folderUpdatedAt: baseNow - idx } : {}),
                         isKnown: Boolean(wordFields.isKnown),
                       });
                     }
@@ -3952,8 +4577,34 @@ useEffect(() => {
                   </div>
 
                   <div className="space-y-4">
-                    <h3 className="font-semibold text-slate-700 text-sm uppercase tracking-wider">Đồng bộ Cloud</h3>
-                    
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <h3 className="font-semibold text-slate-700 text-sm uppercase tracking-wider">Đồng bộ kiểu Anki (Realtime)</h3>
+                      <span className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border ${
+                        realtimeConnected
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-slate-100 text-slate-500 border-slate-200'
+                      }`}>
+                        <Radio className={`w-3.5 h-3.5 ${realtimeConnected ? 'text-emerald-600 animate-pulse' : 'text-slate-400'}`} />
+                        {realtimeConnected ? 'Realtime đang bật (tự cập nhật giữa các máy)' : 'Đang kết nối Realtime...'}
+                      </span>
+                    </div>
+
+                    {(syncStatus === 'conflict' || deferredConflict) && (
+                      <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-3 flex-wrap">
+                        <div className="flex items-start gap-2.5 text-xs sm:text-sm text-amber-800">
+                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                          <span>Phát hiện lệch dữ liệu giữa máy này và Cloud. Tự động đẩy đang tạm dừng để tránh ghi đè.</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveConflict(deferredConflict || activeConflict)}
+                          className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition-colors cursor-pointer shrink-0"
+                        >
+                          Chọn bản dữ liệu
+                        </button>
+                      </div>
+                    )}
+
                     {syncStatus === 'pushing' || syncStatus === 'pulling' ? (
                       <div className="flex items-center justify-between gap-3 text-sm font-semibold text-blue-600 bg-blue-50 px-4 py-3 rounded-xl border border-blue-100">
                         <div className="flex flex-col gap-1.5 min-w-0">
@@ -3983,22 +4634,39 @@ useEffect(() => {
                         </button>
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <button 
-                          onClick={handlePushToCloud}
-                          className="flex items-center justify-center gap-2 font-semibold transition-colors px-4 py-3 rounded-xl text-white bg-blue-600 hover:bg-blue-700 shadow-sm" 
+                      <div className="space-y-2.5">
+                        <button
+                          type="button"
+                          onClick={handleAnkiSyncNow}
+                          className="w-full flex items-center justify-center gap-2 font-bold transition-colors px-4 py-3 rounded-xl text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm cursor-pointer"
                         >
-                          <Upload className="w-5 h-5" /> Tải lên Cloud
+                          <GitMerge className="w-5 h-5" /> Đồng bộ ngay (Kiểm tra &amp; Đồng bộ 2 chiều)
                         </button>
-                        <button 
-                          onClick={handlePullFromCloud}
-                          className="flex items-center justify-center gap-2 font-semibold transition-colors px-4 py-3 rounded-xl text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm" 
-                        >
-                          <Download className="w-5 h-5" /> Tải về máy
-                        </button>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <button 
+                            type="button"
+                            onClick={handlePushToCloud}
+                            className="flex items-center justify-center gap-2 font-semibold transition-colors px-3.5 py-2.5 rounded-xl text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-xs sm:text-sm cursor-pointer" 
+                          >
+                            <Upload className="w-4 h-4" /> Ép tải lên Cloud (1 chiều)
+                          </button>
+                          <button 
+                            type="button"
+                            onClick={handlePullFromCloud}
+                            className="flex items-center justify-center gap-2 font-semibold transition-colors px-3.5 py-2.5 rounded-xl text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs sm:text-sm cursor-pointer" 
+                          >
+                            <Download className="w-4 h-4" /> Ép tải về máy (1 chiều)
+                          </button>
+                        </div>
                       </div>
                     )}
                     
+                    {syncNotice && (
+                      <div className="text-xs sm:text-sm font-medium text-indigo-700 bg-indigo-50 px-4 py-2.5 rounded-xl border border-indigo-200 flex items-center gap-2">
+                        <Check className="w-4 h-4 shrink-0" />
+                        <span>{syncNotice}</span>
+                      </div>
+                    )}
                     {syncStatus === 'success_push' && (
                       <div className="flex flex-col gap-1 text-sm font-medium text-emerald-600 bg-emerald-50 px-4 py-2.5 rounded-xl border border-emerald-100">
                         <div className="flex items-center gap-2">
@@ -4031,6 +4699,7 @@ useEffect(() => {
                     )}
                     <div className="bg-slate-50 border border-slate-100 rounded-xl p-3 text-xs text-slate-600 space-y-1">
                       <div>Trên máy hiện có: <span className="font-semibold text-slate-800">{savedWords.length} từ</span> • {folders.length} thư mục • {savedLessons.length} bài học</div>
+                      <div>Tombstones chống hồi sinh: <span className="font-semibold text-slate-800">{Object.keys(syncTombstones.words).length} khóa từ</span> • {Object.keys(syncTombstones.folders).length} thư mục • {Object.keys(syncTombstones.lessons).length} bài học</div>
                       {cloudStats && (
                         <div>Lần đọc Cloud gần nhất: <span className="font-semibold text-slate-800">{cloudStats.totalMerged} từ</span>{cloudStats.lessonCount !== undefined ? ` • ${cloudStats.lessonCount} bài học` : ''} ({cloudStats.chunkWords} từ trong {cloudStats.chunkDocs} gói, {cloudStats.legacySubcollectionWords + cloudStats.legacyDocWords} từ lưu trữ cũ)</div>
                       )}
@@ -4093,6 +4762,15 @@ useEffect(() => {
                     <Upload className="w-4 h-4" /> Khôi phục từ file (.json)
                   </button>
                 </div>
+                {hasPreSyncSnapshot && (
+                  <button
+                    type="button"
+                    onClick={handleRestorePreSyncBackup}
+                    className="w-full flex items-center justify-center gap-2 font-semibold transition-colors px-4 py-2.5 rounded-xl text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 cursor-pointer text-xs sm:text-sm"
+                  >
+                    <HistoryIcon className="w-4 h-4" /> Khôi phục bản dự phòng ngay trước lần đồng bộ gần nhất
+                  </button>
+                )}
                 {backupMessage && (
                   <div className="text-xs sm:text-sm text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-xl flex items-center gap-2">
                     <Check className="w-4 h-4 shrink-0" />
@@ -4131,6 +4809,18 @@ useEffect(() => {
           }
         }}
         onCancel={() => setConfirmAction(null)}
+      />
+
+      <AnkiSyncConflictModal
+        conflict={activeConflict}
+        isResolving={isResolvingConflict}
+        onResolve={handleResolveSyncConflict}
+        onDismiss={() => {
+          setDeferredConflict(activeConflict);
+          setActiveConflict(null);
+          isConflictPausedRef.current = true;
+          setSyncStatus('conflict');
+        }}
       />
 
       <SaveLessonModal

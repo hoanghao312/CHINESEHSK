@@ -2,7 +2,7 @@ import { getMicrophoneStream } from "../microphone";
 import { pinyin } from 'pinyin-pro';
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import { Token, SavedWord } from "../types";
-import { Sparkles, MessageCircleCode, Volume2, Repeat, Play, Pause, Mic, Square, Loader2, Languages, BookOpen, Layers, Heart, Check, X, Video, Image as ImageIcon, Star } from "lucide-react";
+import { Sparkles, MessageCircleCode, Volume2, Repeat, Play, Pause, Mic, Square, Loader2, Languages, BookOpen, Layers, Heart, Check, X, Video, Image as ImageIcon, Star, ArrowUp, ArrowDown } from "lucide-react";
 import Markdown from 'react-markdown';
 import { speakMandarin, prefetchMandarinSpeech, cancelSpeech, parseDialogueTurns } from "../utils/speech";
 import { getHskLevel } from "../utils/hskLookup";
@@ -80,6 +80,38 @@ export default function TextReader({
   const [selectedText, setSelectedText] = useState("");
   const [selectionRect, setSelectionRect] = useState<{ top: number; left: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const [scrollNavState, setScrollNavState] = useState<{
+    hasOverflow: boolean;
+    canScrollUp: boolean;
+    canScrollDown: boolean;
+  }>({ hasOverflow: false, canScrollUp: false, canScrollDown: false });
+
+  const updateScrollNavState = () => {
+    const el = containerRef.current;
+    if (!el) return;
+    const hasOverflow = el.scrollHeight > el.clientHeight + 12;
+    const canScrollUp = el.scrollTop > 12;
+    const canScrollDown = el.scrollHeight - el.scrollTop - el.clientHeight > 12;
+    setScrollNavState((prev) =>
+      prev.hasOverflow === hasOverflow &&
+      prev.canScrollUp === canScrollUp &&
+      prev.canScrollDown === canScrollDown
+        ? prev
+        : { hasOverflow, canScrollUp, canScrollDown }
+    );
+  };
+
+  const handleScrollToTop = () => {
+    const el = containerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleScrollToBottom = () => {
+    const el = containerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  };
 
   // Context Menu State for each vocabulary word ('info' on right-click, 'tools' on left-click)
   const [wordContextMenu, setWordContextMenu] = useState<{
@@ -1546,6 +1578,21 @@ export default function TextReader({
     return () => window.removeEventListener('resize', measureLines);
   }, [activeSentenceRange?.start, activeSentenceRange?.end, tokens, showPinyin, showHanzi, readingFontSize, showSentenceTranslation, sentenceTranslations]);
 
+  useEffect(() => {
+    updateScrollNavState();
+    const el = containerRef.current;
+    if (!el) return;
+    const rafId = requestAnimationFrame(updateScrollNavState);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateScrollNavState) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', updateScrollNavState);
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', updateScrollNavState);
+    };
+  }, [tokens, showPinyin, showSentenceTranslation, showHanzi, readingFontSize, sentenceTranslations, isLoading]);
+
   const lastAutoScrolledRowRef = useRef<number>(-1);
 
   useEffect(() => {
@@ -1841,12 +1888,14 @@ export default function TextReader({
       : 'text-slate-500';
 
   return (
-    <div 
-      data-reading-theme={readingTheme}
-      className={`relative p-3 sm:p-4 md:p-5 rounded-2xl md:rounded-3xl border shadow-sm min-h-0 flex-1 overflow-y-auto reader-scrollbar transition-colors duration-200 ${themeCanvasClass} ${containerClassName}`}
-      ref={containerRef}
-      onMouseUp={handleMouseUp}
-    >
+    <div className={`relative flex-1 min-h-0 flex flex-col ${containerClassName}`}>
+      <div 
+        data-reading-theme={readingTheme}
+        className={`relative p-3 sm:p-4 md:p-5 rounded-2xl md:rounded-3xl border shadow-sm min-h-0 flex-1 overflow-y-auto reader-scrollbar transition-colors duration-200 ${themeCanvasClass}`}
+        ref={containerRef}
+        onScroll={updateScrollNavState}
+        onMouseUp={handleMouseUp}
+      >
       {/* Floating Audio Button for Selection */}
       {selectedText && selectionRect && (
         <div
@@ -2334,7 +2383,7 @@ export default function TextReader({
 
                             {/* Chữ Hán tương ứng ở dưới (cùng cột) */}
                             <span 
-                              className={`${isKaraokeHighlighted || isSpeakerTag ? 'font-semibold' : 'font-normal'} tracking-normal select-text whitespace-nowrap leading-none ${isKaraokeHighlighted ? 'transition-none' : 'transition-opacity duration-200'} ${hanziSizeClass} ${
+                              className={`${isKaraokeHighlighted ? 'font-bold' : isSpeakerTag ? 'font-semibold' : 'font-normal'} tracking-normal select-text whitespace-nowrap leading-none ${isKaraokeHighlighted ? 'transition-none' : 'transition-opacity duration-200'} ${hanziSizeClass} ${
                                 !showHanzi ? "opacity-0 select-none pointer-events-none" : ""
                               } ${
                                 isKaraokeHighlighted
@@ -2871,6 +2920,53 @@ export default function TextReader({
         pinyin={googleImagesPinyin}
         translation={googleImagesTranslation}
       />
+      </div>
+
+      {scrollNavState.hasOverflow && (
+        <div
+          className="pointer-events-none absolute bottom-3 right-3.5 sm:right-5 z-20 flex items-center gap-1.5"
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={handleScrollToTop}
+            disabled={!scrollNavState.canScrollUp}
+            aria-label="Lên đoạn văn đầu tiên"
+            title="Lên đoạn văn đầu tiên"
+            className={`pointer-events-auto w-9 h-9 rounded-full flex items-center justify-center border shadow-md backdrop-blur-xs transition-all duration-150 ${
+              readingTheme === 'dark'
+                ? 'bg-slate-800/90 hover:bg-slate-700 text-slate-100 border-slate-600/80'
+                : 'bg-slate-900/85 hover:bg-slate-900 text-white border-slate-700/60'
+            } ${
+              scrollNavState.canScrollUp
+                ? 'cursor-pointer hover:scale-105 active:scale-95 opacity-95'
+                : 'opacity-30 cursor-not-allowed'
+            }`}
+          >
+            <ArrowUp className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleScrollToBottom}
+            disabled={!scrollNavState.canScrollDown}
+            aria-label="Xuống cuối đoạn văn"
+            title="Xuống cuối đoạn văn"
+            className={`pointer-events-auto w-9 h-9 rounded-full flex items-center justify-center border shadow-md backdrop-blur-xs transition-all duration-150 ${
+              readingTheme === 'dark'
+                ? 'bg-slate-800/90 hover:bg-slate-700 text-slate-100 border-slate-600/80'
+                : 'bg-slate-900/85 hover:bg-slate-900 text-white border-slate-700/60'
+            } ${
+              scrollNavState.canScrollDown
+                ? 'cursor-pointer hover:scale-105 active:scale-95 opacity-95'
+                : 'opacity-30 cursor-not-allowed'
+            }`}
+          >
+            <ArrowDown className="w-4 h-4" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -73,30 +73,17 @@
   animation: word-shake 0.35s ease-in-out;
 }
 
-@keyframes karaoke-word-shake {
-  0% { transform: scale(1.06) translate(0, 0) rotate(0deg); }
-  18% { transform: scale(1.18) translate(-1.5px, -1px) rotate(-2deg); }
-  45% { transform: scale(1.2) translate(1.5px, 0.5px) rotate(2deg); }
-  72% { transform: scale(1.17) translate(-1px, -0.5px) rotate(-1deg); }
-  88% { transform: scale(1.16) translate(0.5px, 0px) rotate(0.5deg); }
-  100% { transform: scale(1.16) translate(0, 0) rotate(0deg); }
-}
-
 .karaoke-word-active {
   position: relative;
   z-index: 20;
   transform-origin: center center;
-  animation: karaoke-word-shake 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transform: scale(1.16);
 }
 
 @media (prefers-reduced-motion: reduce) {
   #reading-desk .word-token-element:hover,
   #lesson-reading-desk .word-token-element:hover {
     animation: none;
-  }
-  .karaoke-word-active {
-    animation: none;
-    transform: scale(1.16);
   }
 }
 

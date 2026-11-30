@@ -20,6 +20,7 @@ export interface Folder {
   name: string;
   createdAt: number;
   parentId?: string | null;
+  updatedAt?: number;
 }
 
 export interface SavedWord {
@@ -33,6 +34,7 @@ export interface SavedWord {
   savedAt: number;
   isKnown?: boolean;
   folderId?: string | null;
+  folderUpdatedAt?: number;
   imageUrl?: string;
   // Spaced Repetition details (SuperMemo-2 inspired)
   nextReviewDateZhVi?: number;
@@ -79,6 +81,7 @@ export interface SavedLesson {
   text: string;
   folderId?: string | null;
   savedAt: number;
+  updatedAt?: number;
   tokens?: Token[];
 }
 
@@ -88,4 +91,54 @@ export interface Lesson {
   level: "HSK 1" | "HSK 2" | "HSK 3" | "HSK 4" | "Học đường" | "Đời sống" | "Tập tin";
   text: string;
   description: string;
+}
+
+export interface SyncTombstoneMap {
+  [idOrKey: string]: number;
+}
+
+export interface SyncTombstones {
+  words: SyncTombstoneMap;
+  folders: SyncTombstoneMap;
+  lessons: SyncTombstoneMap;
+}
+
+export interface SyncDatasetPayload {
+  savedWords: SavedWord[];
+  folders: Folder[];
+  historicalMissingWords: Token[];
+  customDict: Record<string, Partial<Token>>;
+  savedLessons: SavedLesson[];
+  tombstones?: SyncTombstones;
+}
+
+export interface SyncConflictDetail {
+  entityType: 'word' | 'folder' | 'lesson';
+  key: string;
+  label: string;
+  reason: string;
+  localUpdatedAt: number;
+  cloudUpdatedAt: number;
+}
+
+export interface SyncConflictReport {
+  id: string;
+  source: 'initial' | 'realtime' | 'manual';
+  detectedAt: number;
+  localSummary: {
+    wordsCount: number;
+    foldersCount: number;
+    lessonsCount: number;
+    reviewedCount: number;
+  };
+  cloudSummary: {
+    wordsCount: number;
+    foldersCount: number;
+    lessonsCount: number;
+    reviewedCount: number;
+  };
+  reasons: string[];
+  divergentItems: SyncConflictDetail[];
+  localSnapshot: SyncDatasetPayload;
+  cloudSnapshot: SyncDatasetPayload;
 }

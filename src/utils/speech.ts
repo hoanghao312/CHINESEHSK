@@ -25,6 +25,7 @@ const speechAudioBlobCache = new Map<string, CachedSpeechAudio>();
 const inFlightTtsRequests = new Map<string, Promise<CachedSpeechAudio | null>>();
 let activeSpeechResolver: (() => void) | null = null;
 let activeAudioSeekFn: ((targetPlaybackSec: number) => boolean) | null = null;
+let activeSpeechGeneration = 0;
 
 export function normalizeAudioMimeType(mime?: string): string {
   const m = (mime || "").trim().toLowerCase();
@@ -208,6 +209,7 @@ export const cancelSpeech = () => {
     clearInterval(currentResumeInterval);
     currentResumeInterval = null;
   }
+  activeSpeechGeneration += 1;
   if (activeSpeechResolver) {
     const resolvePending = activeSpeechResolver;
     activeSpeechResolver = null;
@@ -503,9 +505,21 @@ async function fetchEdgeNeuralSpeechAudio(cleanText: string, effectiveVoice: str
       const blob = new Blob([bytes], { type: mimeType });
       const blobUrl = URL.createObjectURL(blob);
       const subtitles = Array.isArray(data.subtitles) ? data.subtitles : [];
-      const durationSec = await probeBlobDurationSec(blobUrl, subtitles);
-      const cachedEntry: CachedSpeechAudio = { blobUrl, subtitles, bytes, mimeType, durationSec };
+      const initialDurationSec = estimateDurationFromSubtitles(subtitles);
+      const cachedEntry: CachedSpeechAudio = {
+        blobUrl,
+        subtitles,
+        bytes,
+        mimeType,
+        ...(initialDurationSec > 0 ? { durationSec: initialDurationSec } : {}),
+      };
       setSpeechBlobCacheEntry(cacheKey, cachedEntry);
+      // Probe exact metadata duration in the background so immediate playback never waits on loadedmetadata
+      void probeBlobDurationSec(blobUrl, subtitles).then((probedDur) => {
+        if (probedDur > 0 && Number.isFinite(probedDur)) {
+          cachedEntry.durationSec = probedDur;
+        }
+      });
       return cachedEntry;
     } catch {
       return null;
@@ -591,7 +605,10 @@ export const speakMandarin = async (
 
   if (!queue) {
     cancelSpeech();
+  } else {
+    activeSpeechGeneration += 1;
   }
+  const speechGen = activeSpeechGeneration;
 
   isManuallyPaused = false;
 
@@ -775,6 +792,7 @@ export const speakMandarin = async (
       // Mở khóa audio ngay trong click/tap trước khi await fetch để Safari/Chrome mobile/Firefox không chặn
       unlockAudioPlayback();
       cached = (await fetchEdgeNeuralSpeechAudio(cleanText, effectiveVoice)) ?? undefined;
+      if (speechGen !== activeSpeechGeneration) return;
     }
 
     if (cached && cached.blobUrl) {

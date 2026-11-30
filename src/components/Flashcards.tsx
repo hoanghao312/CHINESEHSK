@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { SavedWord, Folder } from "../types";
 import { motion, AnimatePresence } from "motion/react";
-import { speakMandarin, cancelSpeech } from "../utils/speech";
+import { speakMandarin, prefetchMandarinSpeech, cancelSpeech } from "../utils/speech";
 import CustomFolderSelect from "./CustomFolderSelect";
 import { calculateSM2 } from "../utils/sm2";
 import { Loader2, ArrowRight, RotateCcw, Volume2, Check, X, BrainCircuit, RefreshCw, Maximize2, Minimize2, ArrowLeftRight, Folder as FolderIcon, FolderTree, Layers, Video, Image as ImageIcon } from "lucide-react";
@@ -112,12 +112,25 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
 
   const currentWord = dueWords[currentIndex];
 
-
+  // Prefetch current card and next upcoming cards so flipping to the back plays cached audio instantaneously
   useEffect(() => {
-    if (showAnswer && currentWord) {
-      speakMandarin(currentWord.text, 1.0);
+    if (!dueWords.length || sessionCompleted) return;
+    const windowWords = dueWords.slice(currentIndex, currentIndex + 3);
+    windowWords.forEach((w) => {
+      if (w?.text) {
+        prefetchMandarinSpeech(w.text);
+      }
+    });
+  }, [dueWords, currentIndex, sessionCompleted]);
+
+  const revealAnswer = () => {
+    if (!currentWord || showAnswer) return;
+    if (learningMode === 'vi-zh' && hanziInput.trim()) {
+      setIsCorrect(hanziInput.trim() === currentWord.text);
     }
-  }, [showAnswer, currentWord]);
+    speakMandarin(currentWord.text, 1.0);
+    setShowAnswer(true);
+  };
 
   const handleSpeak = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -211,10 +224,7 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
 
       if (!showAnswer && (e.code === 'Space' || e.code === 'Enter')) {
         e.preventDefault();
-        if (learningMode === 'vi-zh' && hanziInput.trim()) {
-          setIsCorrect(hanziInput.trim() === currentWord.text);
-        }
-        setShowAnswer(true);
+        revealAnswer();
       } else if (showAnswer) {
         if (e.code === 'KeyR' || e.key === 'r' || e.key === 'R') {
           e.preventDefault();
@@ -390,10 +400,7 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
                   style={{ transformStyle: 'preserve-3d' }}
                   onClick={() => {
                     if (!showAnswer) {
-                      if (learningMode === 'vi-zh' && hanziInput.trim()) {
-                        setIsCorrect(hanziInput.trim() === currentWord.text);
-                      }
-                      setShowAnswer(true);
+                      revealAnswer();
                     } else {
                       setShowAnswer(false);
                     }
@@ -421,7 +428,7 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
                     <div className="w-full flex-1 flex flex-col items-center justify-center py-2">
                       {learningMode === 'zh-vi' ? (
                         <div 
-                          className="text-6xl md:text-7xl font-bold text-center tracking-wide text-orange-500 dark:text-orange-400" 
+                          className="text-6xl md:text-7xl font-bold text-center tracking-wide text-green-600 dark:text-green-400" 
                           style={{ fontFamily: '"DFKAI-SB", "KaiTi", serif' }}
                         >
                           {currentWord.text}
@@ -442,10 +449,7 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
                               if (e.key === 'Enter') {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                if (hanziInput.trim()) {
-                                  setIsCorrect(hanziInput.trim() === currentWord.text);
-                                }
-                                setShowAnswer(true);
+                                revealAnswer();
                               }
                             }}
                             placeholder="Nhập Hán tự..."
@@ -462,10 +466,7 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (learningMode === 'vi-zh' && hanziInput.trim()) {
-                            setIsCorrect(hanziInput.trim() === currentWord.text);
-                          }
-                          setShowAnswer(true);
+                          revealAnswer();
                         }}
                         className="px-6 py-2.5 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-semibold rounded-full shadow-md shadow-amber-500/20 transition-all flex items-center gap-2 cursor-pointer text-sm"
                       >
@@ -542,7 +543,7 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
                     {/* Center Typography Stack (Hanzi -> Pinyin -> Hairline -> Meaning -> Metadata) */}
                     <div className="w-full flex-1 flex flex-col items-center justify-center pt-8 sm:pt-9 pb-1 text-center">
                       <div 
-                        className="text-5xl md:text-6xl font-bold text-center tracking-wider text-orange-500 dark:text-orange-400 leading-none mb-2.5 select-text" 
+                        className="text-5xl md:text-6xl font-bold text-center tracking-wider text-green-600 dark:text-green-400 leading-none mb-2.5 select-text" 
                         style={{ fontFamily: '"DFKAI-SB", "KaiTi", serif' }}
                       >
                         {currentWord.text}
