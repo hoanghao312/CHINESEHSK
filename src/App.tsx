@@ -120,24 +120,24 @@ export default function App() {
   const [showSentenceTranslation, setShowSentenceTranslation] = useState<boolean>(false);
   const [isTextDisplayMenuOpen, setIsTextDisplayMenuOpen] = useState<boolean>(false);
   const [showBackground, setShowBackground] = useState<boolean>(false);
-  const [readingFontSize, setReadingFontSizeState] = useState<'sm' | 'md' | 'lg' | 'xl'>(() => {
+  const [readingFontSize, setReadingFontSizeState] = useState<'sm' | 'md'>(() => {
     const saved = localStorage.getItem('chinese_app_reading_font_size');
-    return (saved === 'sm' || saved === 'md' || saved === 'lg' || saved === 'xl') ? saved : 'md';
+    return saved === 'sm' ? 'sm' : 'md';
   });
 
-  const setReadingFontSize = (size: 'sm' | 'md' | 'lg' | 'xl') => {
+  const setReadingFontSize = (size: 'sm' | 'md') => {
     setReadingFontSizeState(size);
     localStorage.setItem('chinese_app_reading_font_size', size);
   };
 
   const renderDisplayToggles = (disabled: boolean, includeIds = false) => (
-    <div className="flex items-center gap-1.5 flex-wrap">
+    <div className="flex items-center gap-1 sm:gap-1.5 flex-nowrap shrink-0">
       {/* Pinyin Toggle (Phím P) */}
       <button
         type="button"
         onClick={() => setShowPinyin((prev) => !prev)}
         disabled={disabled}
-        className={`flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition min-h-[36px] disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+        className={`flex items-center justify-center gap-1 w-7 h-7 sm:w-auto sm:px-2.5 sm:py-1.5 rounded-lg sm:rounded-xl border text-xs font-semibold transition sm:min-h-[36px] disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 ${
           showPinyin
             ? "bg-indigo-50 border-indigo-200 text-indigo-700"
             : "bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200"
@@ -145,8 +145,8 @@ export default function App() {
         title={showPinyin ? "Đang hiện Pinyin (Phím P)" : "Hiện Pinyin (Phím P)"}
         id={includeIds ? "btn-toggle-pinyin" : undefined}
       >
-        <Eye className="w-3.5 h-3.5" />
-        <span>Pinyin</span>
+        <Eye className="w-3.5 h-3.5 shrink-0" />
+        <span className="hidden sm:inline">Pinyin</span>
       </button>
 
       {/* Vietnamese Sentence Translation Toggle */}
@@ -154,7 +154,7 @@ export default function App() {
         type="button"
         onClick={() => setShowSentenceTranslation((prev) => !prev)}
         disabled={disabled}
-        className={`flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition min-h-[36px] disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+        className={`flex items-center justify-center gap-1 w-7 h-7 sm:w-auto sm:px-2.5 sm:py-1.5 rounded-lg sm:rounded-xl border text-xs font-semibold transition sm:min-h-[36px] disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 ${
           showSentenceTranslation
             ? "bg-indigo-50 border-indigo-200 text-indigo-700"
             : "bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200"
@@ -166,8 +166,8 @@ export default function App() {
         }
         id={includeIds ? "btn-toggle-sentence-translation" : undefined}
       >
-        <Languages className="w-3.5 h-3.5" />
-        <span>Nghĩa Việt</span>
+        <Languages className="w-3.5 h-3.5 shrink-0" />
+        <span className="hidden sm:inline">Nghĩa Việt</span>
       </button>
 
       {/* Font Size Selector: S / M / L / XL */}
@@ -176,20 +176,18 @@ export default function App() {
   );
 
   const renderFontSizeSelector = () => {
-    const options: Array<{ value: 'sm' | 'md' | 'lg' | 'xl'; label: string; title: string }> = [
+    const options: Array<{ value: 'sm' | 'md'; label: string; title: string }> = [
       { value: 'sm', label: 'S', title: 'Cỡ chữ nhỏ S (cho điện thoại)' },
-      { value: 'md', label: 'M', title: 'Cỡ chữ M' },
-      { value: 'lg', label: 'L', title: 'Cỡ chữ L' },
-      { value: 'xl', label: 'XL', title: 'Cỡ chữ XL' },
+      { value: 'md', label: 'M', title: 'Cỡ chữ M (mặc định)' },
     ];
     return (
-      <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 border border-slate-200 rounded-xl min-h-[36px]" title="Chỉnh cỡ chữ Hán">
+      <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 border border-slate-200 rounded-lg sm:rounded-xl h-7 sm:min-h-[36px] shrink-0" title="Chỉnh cỡ chữ Hán">
         {options.map((opt) => (
           <button
             key={opt.value}
             type="button"
             onClick={() => setReadingFontSize(opt.value)}
-            className={`px-2 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer uppercase ${
+            className={`px-1 sm:px-2 py-0.5 sm:py-1 rounded-md sm:rounded-lg text-[10px] sm:text-[11px] font-bold transition cursor-pointer uppercase ${
               readingFontSize === opt.value
                 ? 'bg-indigo-600 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -415,15 +413,18 @@ export default function App() {
 
   const isInsideLessonStudy = mainTab === 'lessons' && !!viewingLessonId;
 
+  const isHomeReaderPinned = mainTab === 'home' && studyMode === 'reader';
+
   const isCurrentlyInListeningRoom =
     (mainTab === 'home' && studyMode === 'listening_room') ||
     (isInsideLessonStudy && lessonStudyMode === 'listening_room');
 
   const isCurrentlyInReaderLayout =
-    (mainTab === 'home' && studyMode === 'reader' && !isInputExpanded && (tokens.length > 0 || isLoading)) ||
+    (isHomeReaderPinned && !isInputExpanded && (tokens.length > 0 || isLoading)) ||
     (isInsideLessonStudy && lessonStudyMode === 'reader');
 
-  const isEffectiveNavVisible = isNavVisible && !isInsideLessonStudy && !isListeningRoomMaximized;
+  const isEffectiveNavVisible =
+    (isNavVisible || isHomeReaderPinned) && !isInsideLessonStudy && !isListeningRoomMaximized;
 
   const normalizeChineseForMatch = (s: string) => (s || "").replace(/[^\u4e00-\u9fa50-9]/g, "");
   const sanitizeSavedLessons = (lessonsList: SavedLesson[]): SavedLesson[] => {
@@ -1414,6 +1415,34 @@ useEffect(() => {
     }
   }, []);
 
+  // Chuyển đổi 1 lần: trước tiên tạm hoãn toàn bộ từ "Đã biết", sau đó chuyển qua mục "Chưa biết"
+  useEffect(() => {
+    const MIGRATION_KEY = "migrated_known_to_suspended_unknown_v1";
+    const hasRealWords = savedWords.some((w) => !isUntouchedSampleWord(w));
+    if (!hasRealWords) return;
+
+    try {
+      if (localStorage.getItem(MIGRATION_KEY)) return;
+      const now = Date.now();
+      const hasKnownWords = savedWords.some((w) => w.isKnown);
+      localStorage.setItem(MIGRATION_KEY, String(now));
+      if (!hasKnownWords) return;
+
+      // Bước 1: Tạm hoãn tất cả các từ đang ở trạng thái Đã biết
+      const suspendedKnown = savedWords.map((w) =>
+        w.isKnown ? { ...w, isSuspended: true, lastModified: now } : w
+      );
+      // Bước 2: Chuyển toàn bộ các từ vừa tạm hoãn sang mục Chưa biết
+      const migratedWords = suspendedKnown.map((w) =>
+        w.isKnown ? { ...w, isKnown: false, lastModified: now } : w
+      );
+      localStorage.setItem("saved_chinese_words", JSON.stringify(migratedWords));
+      setSavedWords(migratedWords);
+    } catch (err) {
+      console.error("Không thể chuyển đổi từ đã biết sang tạm hoãn / chưa biết:", err);
+    }
+  }, [savedWords]);
+
   useEffect(() => {
     if (selectedVoice) {
       setGlobalVoiceURI(selectedVoice);
@@ -1421,15 +1450,21 @@ useEffect(() => {
   }, [selectedVoice]);
 
   // Quản lý hiển thị thanh điều hướng dưới (Bottom Nav):
-  // 1. Mặc định ẩn khi vào phòng luyện nghe đoạn văn (listening_room), vào bài học (luyện đọc/nghe), tab từ vựng hoặc tab bài học
+  // 1. Cố định luôn hiển thị ở tab Học tập (Phân tích & Đọc); ẩn khi vào phòng luyện nghe, bài học hoặc tab từ vựng/bài học
   useEffect(() => {
-    if (isCurrentlyInListeningRoom || isInsideLessonStudy || mainTab === 'vocabulary' || mainTab === 'lessons') {
+    if (isHomeReaderPinned) {
+      setIsNavVisible(true);
+    } else if (isCurrentlyInListeningRoom || isInsideLessonStudy || mainTab === 'vocabulary' || mainTab === 'lessons') {
       setIsNavVisible(false);
     }
-  }, [isCurrentlyInListeningRoom, isInsideLessonStudy, mainTab]);
+  }, [isHomeReaderPinned, isCurrentlyInListeningRoom, isInsideLessonStudy, mainTab]);
 
-  // 2. Xử lý ấn chuột bất kỳ đâu => Ẩn thanh tab; chỉ khi cuộn lên mới hiện ra (ở tab Từ vựng & Bài học: chỉ hiện khi ấn vào vùng trigger đáy)
+  // 2. Xử lý ấn chuột bất kỳ đâu => Ẩn thanh tab; chỉ khi cuộn lên mới hiện ra (ở tab Học tập Đọc: luôn cố định; ở tab Từ vựng & Bài học: chỉ hiện khi ấn vào vùng trigger đáy)
   useEffect(() => {
+    if (isHomeReaderPinned) {
+      return;
+    }
+
     let touchStartY = 0;
     const isAutoRevealDisabled =
       isCurrentlyInListeningRoom || isInsideLessonStudy || mainTab === 'vocabulary' || mainTab === 'lessons';
@@ -1510,7 +1545,7 @@ useEffect(() => {
       window.removeEventListener('touchstart', handleTouchStart);
       window.removeEventListener('touchmove', handleTouchMove);
     };
-  }, [isCurrentlyInListeningRoom, isInsideLessonStudy, mainTab]);
+  }, [isHomeReaderPinned, isCurrentlyInListeningRoom, isInsideLessonStudy, mainTab]);
 
   // Phím tắt P toàn cục: Ẩn/Hiện Pinyin khi xem văn bản
   useEffect(() => {
@@ -2568,13 +2603,13 @@ useEffect(() => {
     hasContent: boolean,
     extraControl?: React.ReactNode
   ) => (
-    <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
+    <div className="flex items-center gap-1 sm:gap-1.5 flex-nowrap shrink-0">
       {/* Loop Toggle */}
       <button
         type="button"
         onClick={() => setIsLoopingParagraph(!isLoopingParagraph)}
         disabled={!hasContent || disabled}
-        className={`flex items-center justify-center p-2 rounded-xl border text-xs font-semibold transition cursor-pointer min-w-[36px] min-h-[36px] disabled:opacity-50 ${
+        className={`flex items-center justify-center w-7 h-7 sm:w-auto sm:px-2 sm:py-1.5 rounded-lg sm:rounded-xl border text-xs font-semibold transition cursor-pointer sm:min-w-[36px] sm:min-h-[36px] disabled:opacity-50 shrink-0 ${
           isLoopingParagraph
             ? "bg-indigo-50 border-indigo-200 text-indigo-700"
             : "bg-slate-100 hover:bg-slate-200/70 border-slate-200 text-slate-700"
@@ -2595,14 +2630,49 @@ useEffect(() => {
           speakMandarin("你好，这是我的声音。", 1.0, undefined, newUri);
         }}
         disabled={disabled}
-        className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200 outline-none cursor-pointer disabled:opacity-50 min-h-[36px] max-w-[155px] truncate"
+        className="px-1 sm:px-2.5 py-0.5 sm:py-1.5 rounded-lg sm:rounded-xl text-[10.5px] sm:text-xs font-semibold border transition bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200 outline-none cursor-pointer disabled:opacity-50 h-7 sm:min-h-[36px] w-[62px] sm:w-auto sm:max-w-[155px] truncate shrink-0"
         title="Chọn giọng đọc chuẩn"
       >
-        <option value="zh-CN-XiaoxiaoNeural">Giọng Nữ (Xiaoxiao)</option>
-        <option value="zh-CN-YunxiNeural">Giọng Nam (Yunxi)</option>
+        <option value="zh-CN-XiaoxiaoNeural">Nữ (Xiaoxiao)</option>
+        <option value="zh-CN-YunxiNeural">Nam (Yunxi)</option>
       </select>
 
       {extraControl}
+    </div>
+  );
+
+  const renderInlineTextEditor = (params: {
+    textareaId: string;
+    value: string;
+    onChange: (val: string) => void;
+    onCancel: () => void;
+    onSave: () => void;
+  }) => (
+    <div className="w-full flex-1 min-h-0 flex flex-col gap-2.5 sm:gap-3 animate-in fade-in zoom-in-95 overflow-hidden">
+      <textarea
+        id={params.textareaId}
+        className="w-full flex-1 min-h-[120px] p-3.5 sm:p-5 text-base sm:text-xl bg-white border border-slate-200 rounded-2xl sm:rounded-3xl resize-none focus:outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 text-slate-800 leading-relaxed shadow-inner"
+        value={params.value}
+        onChange={(e) => params.onChange(e.target.value)}
+        placeholder="Chỉnh sửa văn bản tiếng Trung tại đây..."
+      />
+      <div className="shrink-0 flex items-center justify-end gap-2.5 sm:gap-3 pr-12 sm:pr-14 pt-0.5">
+        <button
+          type="button"
+          onClick={params.onCancel}
+          className="px-4 sm:px-5 py-2 sm:py-2.5 text-slate-600 hover:text-slate-900 font-semibold bg-slate-100 hover:bg-slate-200 rounded-xl transition cursor-pointer text-sm"
+        >
+          Hủy
+        </button>
+        <button
+          type="button"
+          onClick={params.onSave}
+          className="px-5 sm:px-6 py-2 sm:py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl transition shadow-sm flex items-center gap-2 cursor-pointer text-sm"
+        >
+          <Sparkles className="w-4 h-4" />
+          <span>Lưu &amp; Phân tích</span>
+        </button>
+      </div>
     </div>
   );
 
@@ -3271,7 +3341,7 @@ useEffect(() => {
 
   const dueReviewCount = React.useMemo(() => {
     const now = Date.now();
-    return savedWords.filter(w => !w.isKnown && (!w.nextReviewDateZhVi || w.nextReviewDateZhVi <= now)).length;
+    return savedWords.filter(w => !w.isKnown && !w.isSuspended && (!w.nextReviewDateZhVi || w.nextReviewDateZhVi <= now)).length;
   }, [savedWords]);
 
   return (
@@ -3342,18 +3412,18 @@ useEffect(() => {
       </header>
 
       {/* Main Container Layout */}
-      <div className={`flex-1 w-full mx-auto flex flex-col gap-2.5 sm:gap-4 ${
+      <div className={`flex-1 w-full mx-auto flex flex-col ${
         isCurrentlyInListeningRoom
-          ? (isEffectiveNavVisible ? 'max-w-[1920px] px-2 sm:px-6 pt-1.5 sm:pt-2 pb-[68px] sm:pb-[76px] flex-1 min-h-0' : 'max-w-[1920px] px-2 sm:px-6 pt-1.5 sm:pt-2 pb-2 sm:pb-3 flex-1 min-h-0')
+          ? (isEffectiveNavVisible ? 'gap-2 sm:gap-2.5 max-w-[1920px] px-2 sm:px-6 pt-1.5 sm:pt-2 pb-[68px] sm:pb-[76px] flex-1 min-h-0' : 'gap-2 sm:gap-2.5 max-w-[1920px] px-2 sm:px-6 pt-1.5 sm:pt-2 pb-2 sm:pb-3 flex-1 min-h-0')
           : mainTab === 'chat' || mainTab === 'notebook' || mainTab === 'vocabulary' || mainTab === 'practice'
-          ? (isEffectiveNavVisible ? 'max-w-[1920px] px-2.5 sm:px-6 pt-2 pb-[68px] sm:pb-[76px] flex-1 min-h-0 overflow-hidden' : 'max-w-[1920px] px-2.5 sm:px-6 pt-2 pb-2 sm:pb-4 flex-1 min-h-0 overflow-hidden')
+          ? (isEffectiveNavVisible ? 'gap-2.5 sm:gap-4 max-w-[1920px] px-2.5 sm:px-6 pt-2 pb-[68px] sm:pb-[76px] flex-1 min-h-0 overflow-hidden' : 'gap-2.5 sm:gap-4 max-w-[1920px] px-2.5 sm:px-6 pt-2 pb-2 sm:pb-4 flex-1 min-h-0 overflow-hidden')
           : isCurrentlyInReaderLayout
-          ? (isEffectiveNavVisible ? 'max-w-[1920px] px-2.5 sm:px-6 pt-2 pb-[68px] sm:pb-[76px] flex-1 min-h-0 overflow-hidden' : 'max-w-[1920px] px-2.5 sm:px-6 pt-2 pb-4 sm:pb-5 flex-1 min-h-0 overflow-hidden')
-          : 'max-w-[1920px] px-3 sm:px-6 pt-2 pb-20 sm:pb-24'
+          ? (isEffectiveNavVisible ? 'gap-1.5 sm:gap-2 max-w-[1920px] px-2.5 sm:px-6 pt-2 pb-[68px] sm:pb-[76px] flex-1 min-h-0 overflow-hidden' : 'gap-1.5 sm:gap-2 max-w-[1920px] px-2.5 sm:px-6 pt-2 pb-4 sm:pb-5 flex-1 min-h-0 overflow-hidden')
+          : 'gap-2.5 sm:gap-4 max-w-[1920px] px-3 sm:px-6 pt-2 pb-20 sm:pb-24'
       }`}>
         
         {mainTab === 'home' && (
-          <div className={`w-full ${studyMode === "listening_room" ? "space-y-2 flex-1 flex flex-col min-h-0" : isCurrentlyInReaderLayout ? "shrink-0 space-y-2" : "space-y-2.5 sm:space-y-3.5"}`}>
+          <div className={`w-full ${studyMode === "listening_room" ? "space-y-2 flex-1 flex flex-col min-h-0" : isCurrentlyInReaderLayout ? "shrink-0 space-y-1.5" : "space-y-2.5 sm:space-y-3.5"}`}>
             {/* Header sub-tabs: Phân tích văn bản vs Phòng luyện nghe + Nút thu gọn/mở rộng khung nhập */}
             <div className="flex items-center justify-between gap-2 bg-white rounded-2xl p-1.5 border border-slate-200/80 shadow-2xs flex-wrap">
               <div className="grid grid-cols-2 sm:flex items-center gap-1 sm:gap-1.5 w-full sm:w-auto">
@@ -3464,9 +3534,9 @@ useEffect(() => {
               );
             })() : (
               <>
-                {/* Top Side: Collapsible Input Area */}
-                <div className={`w-full ${isFullscreen ? 'hidden' : ''}`}>
-                  {(tokens.length === 0 || isInputExpanded) && (
+                {/* Top Side: Collapsible Input Area (only rendered when open so collapsed reader leaves clean centered title band) */}
+                {!isFullscreen && (tokens.length === 0 || isInputExpanded) && (
+                  <div className="w-full">
                     <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200/80 shadow-xs space-y-3.5 animate-in fade-in duration-200">
                       <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
                         <div className="flex items-center gap-2">
@@ -3546,8 +3616,8 @@ useEffect(() => {
                         </div>
                       )}
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -3555,113 +3625,114 @@ useEffect(() => {
 
         {mainTab === 'home' && studyMode === 'reader' && (
           <>
+        {/* Centered Passage Title Strip directly between Sub-tabs and Reading Workspace */}
+        {(tokens.length > 0 || isLoading) && (
+          <div className="w-full shrink-0 flex items-center justify-center px-3 py-0.5" id="reader-centered-title-bar">
+            {isEditingTitle ? (
+              <div className="flex items-center justify-center gap-1.5 w-full max-w-md">
+                <BookOpen className="w-4 h-4 shrink-0 text-indigo-600" />
+                <input
+                  type="text"
+                  value={editingTitleValue}
+                  onChange={(e) => setEditingTitleValue(e.target.value)}
+                  className="flex-1 min-w-[140px] text-sm sm:text-base font-bold text-slate-800 bg-white border-2 border-indigo-500 rounded-xl px-3 py-1 outline-none text-center"
+                  autoFocus
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleSaveTitle();
+                    if (e.key === 'Escape') setIsEditingTitle(false);
+                  }}
+                />
+                <button onClick={handleSaveTitle} className="p-1.5 shrink-0 bg-indigo-100 text-indigo-700 hover:bg-indigo-200 rounded-lg cursor-pointer" title="Lưu tiêu đề">
+                  <Check className="w-4 h-4" />
+                </button>
+                <button onClick={() => setIsEditingTitle(false)} className="p-1.5 shrink-0 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg cursor-pointer" title="Hủy">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="inline-flex items-center justify-center gap-1.5 sm:gap-2 group min-w-0 max-w-full">
+                <BookOpen className="w-4 h-4 sm:w-4.5 sm:h-4.5 shrink-0 text-indigo-600" />
+                <span className="text-sm sm:text-base md:text-lg font-bold truncate max-w-[240px] sm:max-w-[460px] md:max-w-[640px] text-slate-900">
+                  {selectedLesson.title === "Văn bản tự nhập" ? "Bài đọc hiện tại" : selectedLesson.title}
+                </span>
+                <span className="text-xs font-mono hidden sm:inline tabular-nums text-slate-400 shrink-0">
+                  · {tokens.filter(w => w.type === "word").length} từ
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingTitleValue(selectedLesson.title === "Văn bản tự nhập" ? "Bài đọc hiện tại" : selectedLesson.title);
+                    setIsEditingTitle(true);
+                  }}
+                  className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 p-1 shrink-0 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50/70 rounded-lg transition-all cursor-pointer"
+                  title="Đổi tiêu đề bài học"
+                >
+                  <Edit2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Bottom Side: Reading Area (Mục Học tập) */}
         <div className={`w-full flex-1 min-h-0 flex flex-col transition-all duration-300 ${tokens.length === 0 && !isLoading ? 'hidden' : ''}`}>
           
           {/* Main Reading Workspace Panel */}
           <div className={`bg-white border-slate-200/80 text-slate-800 shadow-xs border p-3 sm:p-4 md:p-5 relative flex flex-col gap-2.5 rounded-3xl transition-colors duration-200 ${isCurrentlyInReaderLayout ? 'flex-1 min-h-0 overflow-hidden' : ''}`} id="reading-desk">
 
-            {/* Control banner */}
-            <div className="shrink-0 flex flex-col gap-2 border-b border-slate-100 pb-2.5">
-              {/* Row 1: Title & Utility Actions */}
-              <div className="flex items-center justify-between gap-2 min-w-0">
-                <div className="flex items-center gap-2 flex-1 min-w-0">
-                  <BookOpen className="w-4 h-4 sm:w-5 sm:h-5 shrink-0 text-indigo-600" />
-                  {isEditingTitle ? (
-                    <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                      <input
-                        type="text"
-                        value={editingTitleValue}
-                        onChange={(e) => setEditingTitleValue(e.target.value)}
-                        className="flex-1 min-w-[120px] text-base sm:text-lg font-bold text-slate-800 bg-white border-2 border-indigo-500 rounded-lg px-2.5 py-1 outline-none"
-                        autoFocus
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') handleSaveTitle();
-                          if (e.key === 'Escape') setIsEditingTitle(false);
-                        }}
-                      />
-                      <button onClick={handleSaveTitle} className="p-1.5 shrink-0 bg-indigo-100 text-indigo-700 hover:bg-indigo-200 rounded-lg cursor-pointer">
-                        <Check className="w-4 h-4" />
-                      </button>
-                      <button onClick={() => setIsEditingTitle(false)} className="p-1.5 shrink-0 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg cursor-pointer">
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2 group min-w-0 flex-1">
-                      <span className="text-base sm:text-lg md:text-xl font-bold truncate max-w-[230px] sm:max-w-[360px] md:max-w-[500px] text-slate-900">
-                        {selectedLesson.title === "Văn bản tự nhập" ? "Bài đọc hiện tại" : selectedLesson.title}
-                      </span>
-                      <span className="text-xs font-mono hidden sm:inline tabular-nums text-slate-400 shrink-0">
-                        · {tokens.filter(w => w.type === "word").length} từ
-                      </span>
-                      <button
-                        onClick={() => {
-                          setEditingTitleValue(selectedLesson.title === "Văn bản tự nhập" ? "Bài đọc hiện tại" : selectedLesson.title);
-                          setIsEditingTitle(true);
-                        }}
-                        className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 p-1.5 shrink-0 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50/60 rounded-lg transition-all cursor-pointer"
-                        title="Đổi tiêu đề bài học"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </div>
+            {/* Control banner: Single unified toolbar row (1 row on desktop & mobile) */}
+            <div className="shrink-0 flex items-center justify-between flex-nowrap gap-1 sm:gap-2 border-b border-slate-100 pb-2 sm:pb-2.5 w-full overflow-x-auto no-scrollbar">
+              {renderAudioTransportControls(isInlineEditing, tokens.length > 0)}
 
-                {/* GROUP 3: Utility & Lesson Actions */}
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {/* Save Lesson Button */}
-                  <button
-                    onClick={() => setIsSaveLessonModalOpen(true)}
-                    disabled={tokens.length === 0 || isInlineEditing}
-                    className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl border transition disabled:opacity-50 bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200 cursor-pointer min-h-[34px] text-xs font-semibold whitespace-nowrap"
-                    title="Lưu vào danh sách Bài học"
-                  >
-                    <Bookmark className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Lưu bài</span>
-                  </button>
-
-                  {/* Edit Text Button */}
-                  <button
-                    onClick={() => {
-                      setIsInlineEditing(true);
-                      setCustomText(tokens.map(t => t.text).join(''));
-                      setTimeout(() => {
-                        document.getElementById("inline-edit-textarea")?.focus();
-                      }, 100);
-                    }}
-                    disabled={tokens.length === 0}
-                    className={`flex items-center justify-center p-2 rounded-xl border transition min-w-[34px] min-h-[34px] cursor-pointer ${
-                      isInlineEditing
-                        ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                        : 'bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200'
-                    }`}
-                    title="Chỉnh sửa nội dung bài đọc"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
-
-                  {/* Fullscreen Toggle */}
-                  <button
-                    onClick={() => setIsFullscreen(!isFullscreen)}
-                    className={`hidden sm:flex items-center justify-center p-2 rounded-xl border transition min-w-[34px] min-h-[34px] cursor-pointer ${
-                      isFullscreen
-                        ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                        : 'bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200'
-                    }`}
-                    id="btn-toggle-fullscreen"
-                    title={isFullscreen ? "Thu nhỏ" : "Toàn màn hình"}
-                  >
-                    {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-              </div>
-
-              {/* Row 2: Audio Controls (Left) + Display Toggles (Right) */}
-              <div className="flex items-center justify-between flex-wrap gap-1.5 sm:gap-2 w-full">
-                {renderAudioTransportControls(isInlineEditing, tokens.length > 0)}
+              <div className="flex items-center gap-1 sm:gap-1.5 flex-nowrap shrink-0">
                 {renderDisplayToggles(isInlineEditing, true)}
+
+                <div className="hidden sm:block w-px h-5 bg-slate-200/80 mx-0.5" />
+
+                {/* Save Lesson Button */}
+                <button
+                  onClick={() => setIsSaveLessonModalOpen(true)}
+                  disabled={tokens.length === 0 || isInlineEditing}
+                  className="flex items-center justify-center gap-1.5 w-7 h-7 sm:w-auto sm:px-2.5 sm:py-1.5 rounded-lg sm:rounded-xl border transition disabled:opacity-50 bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200 cursor-pointer sm:min-h-[36px] text-xs font-semibold whitespace-nowrap shrink-0"
+                  title="Lưu vào danh sách Bài học"
+                >
+                  <Bookmark className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">Lưu bài</span>
+                </button>
+
+                {/* Edit Text Button */}
+                <button
+                  onClick={() => {
+                    setIsInlineEditing(true);
+                    setCustomText(tokens.map(t => t.text).join(''));
+                    setTimeout(() => {
+                      document.getElementById("inline-edit-textarea")?.focus();
+                    }, 100);
+                  }}
+                  disabled={tokens.length === 0}
+                  className={`flex items-center justify-center w-7 h-7 sm:w-auto sm:p-2 rounded-lg sm:rounded-xl border transition sm:min-w-[36px] sm:min-h-[36px] cursor-pointer shrink-0 ${
+                    isInlineEditing
+                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                      : 'bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200'
+                  }`}
+                  title="Chỉnh sửa nội dung bài đọc"
+                >
+                  <Edit2 className="w-3.5 h-3.5" />
+                </button>
+
+                {/* Fullscreen Toggle */}
+                <button
+                  onClick={() => setIsFullscreen(!isFullscreen)}
+                  className={`hidden sm:flex items-center justify-center p-2 rounded-xl border transition min-w-[36px] min-h-[36px] cursor-pointer shrink-0 ${
+                    isFullscreen
+                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                      : 'bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200'
+                  }`}
+                  id="btn-toggle-fullscreen"
+                  title={isFullscreen ? "Thu nhỏ" : "Toàn màn hình"}
+                >
+                  {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                </button>
               </div>
             </div>
 
@@ -3678,34 +3749,17 @@ useEffect(() => {
 
             {/* Active interactive rendered reader wrapper */}
             {isInlineEditing ? (
-              <div className="w-full flex flex-col space-y-4 animate-in fade-in zoom-in-95 mt-4">
-                <textarea
-                  id="inline-edit-textarea"
-                  className="w-full h-[400px] p-5 text-lg sm:text-xl bg-white border border-slate-200 rounded-3xl resize-none focus:outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 text-slate-800 leading-relaxed shadow-inner"
-                  value={customText}
-                  onChange={(e) => setCustomText(e.target.value)}
-                  placeholder="Chỉnh sửa văn bản tiếng Trung tại đây..."
-                />
-                <div className="flex justify-end gap-3">
-                  <button
-                    onClick={() => setIsInlineEditing(false)}
-                    className="px-5 py-2.5 text-slate-600 hover:text-slate-900 font-semibold bg-slate-100 hover:bg-slate-200 rounded-xl transition cursor-pointer"
-                  >
-                    Hủy
-                  </button>
-                  <button
-                    onClick={() => {
-                       setIsInlineEditing(false);
-                       setSelectedLesson(prev => ({ ...prev, text: customText }));
-                       handleAnalyzeText(customText);
-                    }}
-                    className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl transition shadow-sm flex items-center gap-2 cursor-pointer"
-                  >
-                    <Sparkles className="w-4 h-4" />
-                    Lưu & Phân tích
-                  </button>
-                </div>
-              </div>
+              renderInlineTextEditor({
+                textareaId: "inline-edit-textarea",
+                value: customText,
+                onChange: setCustomText,
+                onCancel: () => setIsInlineEditing(false),
+                onSave: () => {
+                  setIsInlineEditing(false);
+                  setSelectedLesson(prev => ({ ...prev, text: customText }));
+                  handleAnalyzeText(customText);
+                },
+              })
             ) : (
               <div className={`flex flex-col overflow-hidden ${isCurrentlyInReaderLayout ? 'flex-1 min-h-0' : ''}`}>
                 <TextReader
@@ -3839,119 +3893,120 @@ useEffect(() => {
           const activeSavedLesson = savedLessons.find(l => l.id === viewingLessonId);
           const resolvedTitle = activeSavedLesson?.title || "Đoạn văn bài học";
           return (
-            <div className="w-full flex-1 min-h-0 flex flex-col transition-all duration-300">
-              <div className="bg-white border-slate-200/80 text-slate-800 shadow-xs border p-3 sm:p-4 md:p-5 relative flex flex-col flex-1 min-h-0 overflow-hidden gap-2.5 rounded-3xl transition-colors duration-200" id="lesson-reading-desk">
-                {/* Control banner */}
-                <div className="shrink-0 flex flex-col gap-2 border-b border-slate-100 pb-2.5">
-                  {/* Row 1: Back button + Title + Utility actions */}
-                  <div className="flex items-center justify-between gap-2 min-w-0 flex-wrap sm:flex-nowrap">
-                    <div className="flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0">
-                      <button 
-                        onClick={() => {
-                          setViewingLessonId(null);
-                          setLessonStudyMode("reader");
+            <div className="w-full flex-1 min-h-0 flex flex-col gap-1.5 sm:gap-2 transition-all duration-300">
+              {/* Top Strip: Back button (left) + Centered Saved Lesson Title */}
+              <div className="w-full shrink-0 flex items-center justify-between gap-2 px-1" id="lesson-centered-title-bar">
+                <button 
+                  onClick={() => {
+                    setViewingLessonId(null);
+                    setLessonStudyMode("reader");
+                  }}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 rounded-xl transition-colors font-semibold text-xs border border-slate-200 shadow-2xs cursor-pointer shrink-0"
+                  title="Quay lại danh sách bài học"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Danh sách</span>
+                </button>
+
+                <div className="flex-1 min-w-0 flex items-center justify-center">
+                  {isLessonEditingTitle ? (
+                    <div className="flex items-center justify-center gap-1.5 w-full max-w-md">
+                      <BookOpen className="w-4 h-4 shrink-0 text-indigo-600" />
+                      <input
+                        type="text"
+                        value={lessonEditingTitleValue}
+                        onChange={(e) => setLessonEditingTitleValue(e.target.value)}
+                        className="flex-1 min-w-[120px] text-sm sm:text-base font-bold text-slate-800 bg-white border-2 border-indigo-500 rounded-xl px-2.5 py-1 outline-none text-center"
+                        autoFocus
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleSaveLessonTitle();
+                          if (e.key === 'Escape') setIsLessonEditingTitle(false);
                         }}
-                        className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200/80 text-slate-700 rounded-xl transition-colors font-semibold text-xs border border-slate-200 cursor-pointer shrink-0"
-                        title="Quay lại danh sách bài học"
-                      >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">Danh sách</span>
+                      />
+                      <button onClick={handleSaveLessonTitle} className="p-1.5 shrink-0 bg-indigo-100 text-indigo-700 hover:bg-indigo-200 rounded-lg cursor-pointer" title="Lưu tiêu đề">
+                        <Check className="w-4 h-4" />
                       </button>
-
-                      <BookOpen className="w-4 h-4 sm:w-5 sm:h-5 shrink-0 text-indigo-600" />
-                      {isLessonEditingTitle ? (
-                        <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                          <input
-                            type="text"
-                            value={lessonEditingTitleValue}
-                            onChange={(e) => setLessonEditingTitleValue(e.target.value)}
-                            className="flex-1 min-w-[120px] text-base sm:text-lg font-bold text-slate-800 bg-white border-2 border-indigo-500 rounded-lg px-2.5 py-1 outline-none"
-                            autoFocus
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') handleSaveLessonTitle();
-                              if (e.key === 'Escape') setIsLessonEditingTitle(false);
-                            }}
-                          />
-                          <button onClick={handleSaveLessonTitle} className="p-1.5 shrink-0 bg-indigo-100 text-indigo-700 hover:bg-indigo-200 rounded-lg cursor-pointer">
-                            <Check className="w-4 h-4" />
-                          </button>
-                          <button onClick={() => setIsLessonEditingTitle(false)} className="p-1.5 shrink-0 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg cursor-pointer">
-                            <X className="w-4 h-4" />
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-2 group min-w-0 flex-1">
-                          <span className="text-base sm:text-lg md:text-xl font-bold truncate max-w-[200px] sm:max-w-[340px] md:max-w-[460px] text-slate-900">
-                            {resolvedTitle}
-                          </span>
-                          <button
-                            onClick={() => {
-                              setLessonEditingTitleValue(resolvedTitle);
-                              setIsLessonEditingTitle(true);
-                            }}
-                            className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 p-1.5 shrink-0 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50/60 rounded-lg transition-all cursor-pointer"
-                            title="Đổi tiêu đề bài học"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
+                      <button onClick={() => setIsLessonEditingTitle(false)} className="p-1.5 shrink-0 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg cursor-pointer" title="Hủy">
+                        <X className="w-4 h-4" />
+                      </button>
                     </div>
-
-                    {/* GROUP 3: Utilities */}
-                    <div className="flex items-center gap-1.5 shrink-0">
+                  ) : (
+                    <div className="inline-flex items-center justify-center gap-1.5 group min-w-0 max-w-full">
+                      <BookOpen className="w-4 h-4 shrink-0 text-indigo-600" />
+                      <span className="text-sm sm:text-base md:text-lg font-bold truncate max-w-[190px] sm:max-w-[360px] md:max-w-[520px] text-slate-900">
+                        {resolvedTitle}
+                      </span>
                       <button
                         onClick={() => {
-                          setIsLessonInlineEditing(true);
-                          setLessonEditText(lessonTokens.length > 0 ? lessonTokens.map(t => t.text).join('') : (activeSavedLesson?.text || ''));
-                          setTimeout(() => {
-                            document.getElementById("lesson-inline-edit-textarea")?.focus();
-                          }, 100);
+                          setLessonEditingTitleValue(resolvedTitle);
+                          setIsLessonEditingTitle(true);
                         }}
-                        disabled={lessonTokens.length === 0 && !activeSavedLesson?.text}
-                        className={`flex items-center justify-center p-2 rounded-xl border transition min-w-[34px] min-h-[34px] cursor-pointer ${
-                          isLessonInlineEditing
-                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                            : 'bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200'
-                        }`}
-                        title="Chỉnh sửa bài đọc"
+                        className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 p-1 shrink-0 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50/70 rounded-lg transition-all cursor-pointer"
+                        title="Đổi tiêu đề bài học"
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
-
-                      <button
-                        onClick={() => setIsFullscreen(!isFullscreen)}
-                        className={`hidden sm:flex items-center justify-center p-2 rounded-xl border transition min-w-[34px] min-h-[34px] cursor-pointer ${
-                          isFullscreen
-                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                            : 'bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200'
-                        }`}
-                        title={isFullscreen ? "Thu nhỏ" : "Toàn màn hình"}
-                      >
-                        {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                      </button>
                     </div>
-                  </div>
+                  )}
+                </div>
 
-                  {/* Row 2: Audio Controls + Luyện nghe (Left) + Display Toggles (Right) */}
-                  <div className="flex items-center justify-between flex-wrap gap-1.5 sm:gap-2 w-full">
-                    {renderAudioTransportControls(
-                      isLessonInlineEditing,
-                      lessonTokens.length > 0,
-                      <button
-                        onClick={() => {
-                          setLessonStudyMode("listening_room");
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
-                        }}
-                        className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200/70 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition cursor-pointer min-h-[36px] whitespace-nowrap"
-                        title="Mở Phòng luyện nghe đoạn văn"
-                      >
-                        <Headphones className="w-3.5 h-3.5 text-indigo-600" />
-                        <span className="hidden sm:inline">Luyện nghe</span>
-                      </button>
-                    )}
+                <div className="hidden sm:block w-[76px] shrink-0" />
+              </div>
 
+              <div className="bg-white border-slate-200/80 text-slate-800 shadow-xs border p-3 sm:p-4 md:p-5 relative flex flex-col flex-1 min-h-0 overflow-hidden gap-2.5 rounded-3xl transition-colors duration-200" id="lesson-reading-desk">
+                {/* Control banner: Single unified toolbar row (1 row on desktop & mobile) */}
+                <div className="shrink-0 flex items-center justify-between flex-nowrap gap-1 sm:gap-2 border-b border-slate-100 pb-2 sm:pb-2.5 w-full overflow-x-auto no-scrollbar">
+                  {renderAudioTransportControls(
+                    isLessonInlineEditing,
+                    lessonTokens.length > 0,
+                    <button
+                      onClick={() => {
+                        setLessonStudyMode("listening_room");
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="flex items-center justify-center gap-1.5 w-7 h-7 sm:w-auto sm:px-2.5 sm:py-1.5 bg-slate-100 hover:bg-slate-200/70 text-slate-700 border border-slate-200 rounded-lg sm:rounded-xl text-xs font-semibold transition cursor-pointer sm:min-h-[36px] whitespace-nowrap shrink-0"
+                      title="Mở Phòng luyện nghe đoạn văn"
+                    >
+                      <Headphones className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                      <span className="hidden sm:inline">Luyện nghe</span>
+                    </button>
+                  )}
+
+                  <div className="flex items-center gap-1 sm:gap-1.5 flex-nowrap shrink-0">
                     {renderDisplayToggles(isLessonInlineEditing)}
+
+                    <div className="hidden sm:block w-px h-5 bg-slate-200/80 mx-0.5" />
+
+                    <button
+                      onClick={() => {
+                        setIsLessonInlineEditing(true);
+                        setLessonEditText(lessonTokens.length > 0 ? lessonTokens.map(t => t.text).join('') : (activeSavedLesson?.text || ''));
+                        setTimeout(() => {
+                          document.getElementById("lesson-inline-edit-textarea")?.focus();
+                        }, 100);
+                      }}
+                      disabled={lessonTokens.length === 0 && !activeSavedLesson?.text}
+                      className={`flex items-center justify-center w-7 h-7 sm:w-auto sm:p-2 rounded-lg sm:rounded-xl border transition sm:min-w-[36px] sm:min-h-[36px] cursor-pointer shrink-0 ${
+                        isLessonInlineEditing
+                          ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                          : 'bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200'
+                      }`}
+                      title="Chỉnh sửa bài đọc"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      onClick={() => setIsFullscreen(!isFullscreen)}
+                      className={`hidden sm:flex items-center justify-center p-2 rounded-xl border transition min-w-[36px] min-h-[36px] cursor-pointer shrink-0 ${
+                        isFullscreen
+                          ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                          : 'bg-slate-100 hover:bg-slate-200/70 text-slate-700 border-slate-200'
+                      }`}
+                      title={isFullscreen ? "Thu nhỏ" : "Toàn màn hình"}
+                    >
+                      {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                    </button>
                   </div>
                 </div>
 
@@ -3966,38 +4021,21 @@ useEffect(() => {
                 )}
 
                 {isLessonInlineEditing ? (
-                  <div className="w-full flex flex-col space-y-4 animate-in fade-in zoom-in-95 mt-4">
-                    <textarea
-                      id="lesson-inline-edit-textarea"
-                      className="w-full h-[400px] p-5 text-lg sm:text-xl bg-white border border-slate-200 rounded-3xl resize-none focus:outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 text-slate-800 leading-relaxed shadow-inner"
-                      value={lessonEditText}
-                      onChange={(e) => setLessonEditText(e.target.value)}
-                      placeholder="Chỉnh sửa văn bản tiếng Trung tại đây..."
-                    />
-                    <div className="flex justify-end gap-3">
-                      <button
-                        onClick={() => setIsLessonInlineEditing(false)}
-                        className="px-5 py-2.5 text-slate-600 hover:text-slate-900 font-semibold bg-slate-100 hover:bg-slate-200 rounded-xl transition cursor-pointer"
-                      >
-                        Hủy
-                      </button>
-                      <button
-                        onClick={() => {
-                          setIsLessonInlineEditing(false);
-                          setSavedLessons(prev => {
-                            const updated = prev.map(l => l.id === viewingLessonId ? { ...l, text: lessonEditText, tokens: undefined, updatedAt: Date.now() } : l);
-                            localStorage.setItem("saved_chinese_lessons", JSON.stringify(updated));
-                            return updated;
-                          });
-                          handleAnalyzeLessonText(lessonEditText);
-                        }}
-                        className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl transition shadow-sm flex items-center gap-2 cursor-pointer"
-                      >
-                        <Sparkles className="w-4 h-4" />
-                        Lưu & Phân tích
-                      </button>
-                    </div>
-                  </div>
+                  renderInlineTextEditor({
+                    textareaId: "lesson-inline-edit-textarea",
+                    value: lessonEditText,
+                    onChange: setLessonEditText,
+                    onCancel: () => setIsLessonInlineEditing(false),
+                    onSave: () => {
+                      setIsLessonInlineEditing(false);
+                      setSavedLessons(prev => {
+                        const updated = prev.map(l => l.id === viewingLessonId ? { ...l, text: lessonEditText, tokens: undefined, updatedAt: Date.now() } : l);
+                        localStorage.setItem("saved_chinese_lessons", JSON.stringify(updated));
+                        return updated;
+                      });
+                      handleAnalyzeLessonText(lessonEditText);
+                    },
+                  })
                 ) : (
                   <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                     <TextReader
@@ -4155,7 +4193,31 @@ useEffect(() => {
                       ? {
                           ...w,
                           isKnown,
+                          isSuspended: false,
                           ...(shouldMoveToUncategorized ? { folderId: null, folderUpdatedAt: now } : {}),
+                          lastModified: now,
+                        }
+                      : w
+                  );
+                  localStorage.setItem("saved_chinese_words", JSON.stringify(updated));
+                  return updated;
+                });
+              }}
+              onToggleSuspendWord={(id, isSuspended) => {
+                const targetIdSet = new Set(Array.isArray(id) ? id : [id]);
+                const now = Date.now();
+                setSavedWords(prev => {
+                  const targetUnknownWords = prev.filter(w => targetIdSet.has(w.id) && !w.isKnown);
+                  if (targetUnknownWords.length === 0) return prev;
+                  const resolvedSuspended =
+                    typeof isSuspended === 'boolean'
+                      ? isSuspended
+                      : targetUnknownWords.some(w => !w.isSuspended);
+                  const updated = prev.map(w =>
+                    targetIdSet.has(w.id) && !w.isKnown
+                      ? {
+                          ...w,
+                          isSuspended: resolvedSuspended,
                           lastModified: now,
                         }
                       : w
@@ -4919,7 +4981,7 @@ useEffect(() => {
       </AnimatePresence>
 
       {/* Vùng bấm ở đáy màn hình để hiện thanh điều hướng (khi thanh nav đang ẩn và không ở trong bài học luyện đọc/nghe) */}
-      {!isNavVisible && !isInsideLessonStudy && !isListeningRoomMaximized && (
+      {!isEffectiveNavVisible && !isInsideLessonStudy && !isListeningRoomMaximized && (
         <div
           data-bottom-nav-trigger="true"
           onPointerDown={(e) => {
@@ -4937,7 +4999,11 @@ useEffect(() => {
       <nav
         ref={bottomNavRef}
         aria-label="Điều hướng chính"
-        onClick={() => setIsNavVisible(false)}
+        onClick={() => {
+          if (!isHomeReaderPinned) {
+            setIsNavVisible(false);
+          }
+        }}
         className={`fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-slate-200/80 px-1 py-1.5 sm:px-6 sm:py-2 z-50 shadow-[0_-4px_20px_rgba(0,0,0,0.04)] pb-safe transition-all duration-300 transform ${isEffectiveNavVisible ? 'translate-y-0 opacity-100 pointer-events-auto' : 'translate-y-full opacity-0 pointer-events-none'}`}
       >
         <div className="w-full max-w-4xl mx-auto grid grid-cols-6 items-center">

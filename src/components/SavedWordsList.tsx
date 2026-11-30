@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { SavedWord, Token, Folder } from "../types";
-import { Search, Filter, Volume2, Trash2, Dumbbell, AlignLeft, AlignJustify, PanelLeft, BookOpen, Book, Play, Clock, Award, Star, Plus, X, Check, Loader2, FileSpreadsheet, ArrowLeftRight, Pencil, ChevronDown, ChevronUp, Download, Library, Folder as FolderIcon, FolderPlus, MoreVertical, PlusSquare, MinusSquare, ChevronRight, ArrowLeft, Eraser, Sparkles, Layers, Video, Image as ImageIcon } from "lucide-react";
+import { Search, Filter, Volume2, Trash2, Dumbbell, AlignLeft, AlignJustify, PanelLeft, BookOpen, Book, Play, PauseCircle, Clock, Award, Star, Plus, X, Check, Loader2, FileSpreadsheet, ArrowLeftRight, Pencil, ChevronDown, ChevronUp, Download, Library, Folder as FolderIcon, FolderPlus, MoreVertical, PlusSquare, MinusSquare, ChevronRight, ArrowLeft, Eraser, Sparkles, Layers, Video, Image as ImageIcon } from "lucide-react";
 import { speakMandarin } from "../utils/speech";
 import { motion, AnimatePresence } from "motion/react";
 import * as XLSX from "xlsx";
@@ -11,6 +11,7 @@ import GoogleDrivePickerModal from "./GoogleDrivePickerModal";
 import YouglishModal from "./YouglishModal";
 import GoogleImagesModal from "./GoogleImagesModal";
 import { getPartOfSpeechTextColor, getHskTextColor } from "../utils/wordTypeColors";
+import { compareWordsDefaultOrder } from "../utils/wordDataSync";
 
 interface SavedWordsListProps {
   savedWords: SavedWord[];
@@ -26,6 +27,7 @@ interface SavedWordsListProps {
     isKnown: boolean,
     options?: { moveToUncategorized?: boolean }
   ) => void;
+  onToggleSuspendWord?: (id: string | string[], isSuspended?: boolean) => void;
   onReviewWord?: (id: string, grade: number, mode: 'zh-vi' | 'vi-zh') => void;
   onResetProgress?: (folderId: string | null, mode: 'zh-vi' | 'vi-zh') => void;
   onNavigateToPractice?: (targetId: string | 'all' | 'uncategorized', type: 'cloze' | 'ordering', isSingleWord?: boolean) => void;
@@ -46,6 +48,7 @@ export default function SavedWordsList({
   onMoveToFolder,
   onRemoveWord,
   onToggleWordStatus,
+  onToggleSuspendWord,
   onReviewWord,
   onResetProgress,
   onNavigateToPractice,
@@ -292,12 +295,48 @@ export default function SavedWordsList({
   const [exportIncludeSubfolders, setExportIncludeSubfolders] = useState(true);
   const [exportFilterStatus, setExportFilterStatus] = useState<'all' | 'learning' | 'known'>('all');
 
-  // Phím tắt số 5 để chuyển từ vựng sang phần đã biết
+  // Phím tắt số 5 để chuyển sang Đã biết; phím @ (Shift+2) để Toggle Suspend giống Anki
   useEffect(() => {
     const handleListKeyDown = (e: KeyboardEvent) => {
       const isTextInput = (e.target instanceof HTMLInputElement && e.target.type !== 'checkbox' && e.target.type !== 'radio') || e.target instanceof HTMLTextAreaElement;
       if (isTextInput) return;
       if (flashcardMode || showFolderModal || folderToDelete || youglishWord || googleImagesWord || showAddForm || editingWordId || showExportModal) return;
+
+      if (e.key === '@' || (e.shiftKey && e.code === 'Digit2')) {
+        if (!onToggleSuspendWord) return;
+
+        if (selectedWordIds.size > 0) {
+          e.preventDefault();
+          const unknownIds = Array.from(selectedWordIds).filter(id => {
+            const found = savedWords.find(w => w.id === id);
+            return found && !found.isKnown;
+          });
+          if (unknownIds.length > 0) {
+            onToggleSuspendWord(unknownIds);
+            clearSelection();
+          }
+          return;
+        }
+
+        if (contextMenu?.wordId) {
+          const found = savedWords.find(w => w.id === contextMenu.wordId);
+          if (found && !found.isKnown) {
+            e.preventDefault();
+            onToggleSuspendWord(contextMenu.wordId);
+            setContextMenu(null);
+          }
+          return;
+        }
+
+        if (hoveredWordId) {
+          const found = savedWords.find(w => w.id === hoveredWordId);
+          if (found && !found.isKnown) {
+            e.preventDefault();
+            onToggleSuspendWord(hoveredWordId);
+          }
+          return;
+        }
+      }
 
       if (e.key === '5') {
         if (!onToggleWordStatus) return;
@@ -329,7 +368,7 @@ export default function SavedWordsList({
 
     window.addEventListener('keydown', handleListKeyDown);
     return () => window.removeEventListener('keydown', handleListKeyDown);
-  }, [flashcardMode, showFolderModal, folderToDelete, youglishWord, googleImagesWord, showAddForm, editingWordId, showExportModal, selectedWordIds, contextMenu, hoveredWordId, onToggleWordStatus]);
+  }, [flashcardMode, showFolderModal, folderToDelete, youglishWord, googleImagesWord, showAddForm, editingWordId, showExportModal, selectedWordIds, contextMenu, hoveredWordId, savedWords, onToggleWordStatus, onToggleSuspendWord]);
 
   const handleOpenExportModal = (targetFolderId?: string | null) => {
     if (savedWords.length === 0) return;
@@ -396,7 +435,7 @@ export default function SavedWordsList({
         "Cấp độ HSK": w.hskLevel || "",
         "Thư mục": w.folderId ? getFolderPath(w.folderId) : "Chưa phân loại",
         "Điểm số": w.lastPracticeScore != null ? `${w.lastPracticeScore}/10` : "",
-        "Trạng thái": w.isKnown ? "Đã biết" : "Chưa biết"
+        "Trạng thái": w.isKnown ? "Đã biết" : (w.isSuspended ? "Tạm hoãn" : "Chưa biết")
       })),
       { header: ["Số TT", "Hán tự", "Pinyin", "Nghĩa tiếng Việt", "Loại từ", "Cấp độ HSK", "Thư mục", "Điểm số", "Trạng thái"] }
     );
@@ -489,9 +528,14 @@ export default function SavedWordsList({
     return path;
   };
 
-  const filteredWords = savedWords.filter((word) => {
+  const matchesActiveFilter = (word: SavedWord) => {
     if (activeFilter === 'learning' && word.isKnown) return false;
     if (activeFilter === 'known' && !word.isKnown) return false;
+    return true;
+  };
+
+  const filteredWords = savedWords.filter((word) => {
+    if (!matchesActiveFilter(word)) return false;
     
     if (hskFilter.length > 0) {
       const lvl = word.hskLevel || 'Chưa phân loại';
@@ -544,24 +588,8 @@ export default function SavedWordsList({
     if (sortBy === 'date_asc') return (a.savedAt || 0) - (b.savedAt || 0);
     if (sortBy === 'score_desc') return (b.lastPracticeScore || 0) - (a.lastPracticeScore || 0);
     if (sortBy === 'score_asc') return (a.lastPracticeScore || 0) - (b.lastPracticeScore || 0);
-    
-    // default sort: HSK level ascending (HSK 1 -> HSK 6). No level -> 3.5 (above HSK 4)
-    const getHskWeight = (level?: string) => {
-      if (!level) return 3.5;
-      const match = level.match(/HSK\s*(\d+)/i);
-      if (match) return parseInt(match[1]);
-      return 3.5;
-    };
-    
-    const weightA = getHskWeight(a.hskLevel);
-    const weightB = getHskWeight(b.hskLevel);
-    
-    if (weightA !== weightB) {
-      return weightA - weightB;
-    }
-    
-    // fallback to newest date if same HSK
-    return (b.savedAt || 0) - (a.savedAt || 0);
+
+    return compareWordsDefaultOrder(a, b);
   });
 
   const totalPages = Math.max(1, Math.ceil(sortedWords.length / ITEMS_PER_PAGE));
@@ -832,6 +860,12 @@ export default function SavedWordsList({
         const isKnown = normStatus === "đã biết" || normStatus === "known" || normStatus === "true" || normStatus === "1"
           ? true
           : false;
+        const isSuspended = !isKnown && (
+          normStatus === "tạm hoãn" ||
+          normStatus === "tạm dừng" ||
+          normStatus === "suspend" ||
+          normStatus === "suspended"
+        );
 
         let lastPracticeScore: number | null | undefined = undefined;
         if (rawScore) {
@@ -862,6 +896,7 @@ export default function SavedWordsList({
           ...(targetExcelFolderId ? { folderId: targetExcelFolderId } : {}),
           ...(folderPath ? { folderPath } : {}),
           isKnown,
+          ...(isSuspended ? { isSuspended: true } : {}),
           ...(lastPracticeScore !== undefined ? { lastPracticeScore } : {}),
           ...(shouldUpdateExisting ? { updateIfExists: true } : {}),
         });
@@ -935,6 +970,7 @@ export default function SavedWordsList({
           if (onReviewWord) onReviewWord(id, grade, mode);
         }} 
         onToggleWordStatus={onToggleWordStatus}
+        onToggleSuspendWord={onToggleSuspendWord}
         onResetProgress={onResetProgress}
         onClose={() => setFlashcardMode(null)} 
         learningMode={flashcardMode}
@@ -1221,28 +1257,45 @@ export default function SavedWordsList({
       </div>
           
       {/* Drive-style Filter Bar */}
-      <div className="grid grid-cols-2 gap-2 mt-3 mb-2 w-full">
-        <button
-            onClick={() => setActiveFilter(activeFilter === 'learning' ? null : 'learning')}
-            className={`w-full flex justify-center items-center gap-1.5 px-2 py-2 rounded-xl border text-[13px] font-medium transition-colors ${
-              activeFilter === 'learning' 
-                ? 'bg-amber-100 border-amber-200 text-amber-800 dark:bg-amber-900/40 dark:border-amber-800 dark:text-amber-300' 
-                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-750'
-            }`}
-          >
-            <span className="truncate">Chưa biết ({savedWords.filter(w => !w.isKnown).length})</span>
-          </button>
-          <button
-            onClick={() => setActiveFilter(activeFilter === 'known' ? null : 'known')}
-            className={`w-full flex justify-center items-center gap-1.5 px-2 py-2 rounded-xl border text-[13px] font-medium transition-colors ${
-              activeFilter === 'known' 
-                ? 'bg-green-100 border-green-200 text-green-800 dark:bg-green-900/40 dark:border-green-800 dark:text-green-300' 
-                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-750'
-            }`}
-          >
-            <span className="truncate">Đã biết ({savedWords.filter(w => w.isKnown).length})</span>
-          </button>
-        </div>
+      {(() => {
+        const unknownWords = savedWords.filter(w => !w.isKnown);
+        const suspendedUnknownCount = unknownWords.filter(w => w.isSuspended).length;
+        const knownCount = savedWords.length - unknownWords.length;
+
+        return (
+          <div className="grid grid-cols-2 gap-2 mt-3 mb-2 w-full">
+            <button
+              onClick={() => setActiveFilter(activeFilter === 'learning' ? null : 'learning')}
+              className={`w-full flex justify-center items-center gap-1.5 px-2 py-2 rounded-xl border text-[13px] font-medium transition-colors cursor-pointer ${
+                activeFilter === 'learning' 
+                  ? 'bg-amber-100 border-amber-200 text-amber-800 dark:bg-amber-900/40 dark:border-amber-800 dark:text-amber-300' 
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-750'
+              }`}
+            >
+              <span className="truncate">Chưa biết ({unknownWords.length})</span>
+              {suspendedUnknownCount > 0 && (
+                <span
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-200/80 text-amber-900 dark:bg-amber-800/70 dark:text-amber-200 shrink-0"
+                  title={`${suspendedUnknownCount} từ đang tạm hoãn ôn Flashcard (Suspend)`}
+                >
+                  <PauseCircle className="w-2.5 h-2.5" />
+                  {suspendedUnknownCount}
+                </span>
+              )}
+            </button>
+            <button
+              onClick={() => setActiveFilter(activeFilter === 'known' ? null : 'known')}
+              className={`w-full flex justify-center items-center gap-1.5 px-2 py-2 rounded-xl border text-[13px] font-medium transition-colors cursor-pointer ${
+                activeFilter === 'known' 
+                  ? 'bg-green-100 border-green-200 text-green-800 dark:bg-green-900/40 dark:border-green-800 dark:text-green-300' 
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-750'
+              }`}
+            >
+              <span className="truncate">Đã biết ({knownCount})</span>
+            </button>
+          </div>
+        );
+      })()}
       {/* Add Custom Word Form */}
       <AnimatePresence>
         {showAddForm && (
@@ -1596,9 +1649,7 @@ export default function SavedWordsList({
               onMouseLeave={() => setDragAction(null)}
             >
                 {(() => {
-                  const allCount = activeFilter 
-                    ? savedWords.filter(w => (activeFilter === 'learning' ? !w.isKnown : w.isKnown)).length 
-                    : savedWords.length;
+                  const allCount = savedWords.filter(matchesActiveFilter).length;
                   return (
                     <div 
                       onClick={() => setActiveFolderId('all')}
@@ -1622,14 +1673,7 @@ export default function SavedWordsList({
                 })()}
 
                 {(() => {
-                  const uncategorizedCount = savedWords.filter(w => {
-                    if (!w.folderId) {
-                      if (activeFilter === 'learning' && w.isKnown) return false;
-                      if (activeFilter === 'known' && !w.isKnown) return false;
-                      return true;
-                    }
-                    return false;
-                  }).length;
+                  const uncategorizedCount = savedWords.filter(w => !w.folderId && matchesActiveFilter(w)).length;
                   return (
                     <div 
                       onClick={() => setActiveFolderId('uncategorized')}
@@ -1668,8 +1712,7 @@ export default function SavedWordsList({
                     const children = folders.filter(child => child.parentId === f.id);
                     const isExpanded = expandedFolders.has(f.id);
                     const folderWordsCount = savedWords.filter(w => {
-                      if (activeFilter === 'learning' && w.isKnown) return false;
-                      if (activeFilter === 'known' && !w.isKnown) return false;
+                      if (!matchesActiveFilter(w)) return false;
                       if (w.folderId === f.id) return true;
                       let isDescendant = false;
                       let currentParent = folders.find(pf => pf.id === w.folderId)?.parentId;
@@ -1927,7 +1970,32 @@ export default function SavedWordsList({
                   <span>Chọn tất cả</span>
                 </label>
               </div>
-              <span>{selectedWordIds.size > 0 ? `Đã chọn ${selectedWordIds.size} / ${sortedWords.length} từ (Phím 5: Đã biết)` : `${sortedWords.length} từ`}</span>
+              <div className="flex items-center gap-2 flex-wrap justify-end">
+                {selectedWordIds.size > 0 && onToggleSuspendWord && (() => {
+                  const selectedUnknownWords = sortedWords.filter(w => selectedWordIds.has(w.id) && !w.isKnown);
+                  if (selectedUnknownWords.length === 0) return null;
+                  const allSuspended = selectedUnknownWords.every(w => w.isSuspended);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onToggleSuspendWord(selectedUnknownWords.map(w => w.id), !allSuspended);
+                        clearSelection();
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                        allSuspended
+                          ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                          : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                      }`}
+                      title={allSuspended ? "Bỏ tạm hoãn các từ đã chọn (Unsuspend • @)" : "Tạm hoãn các từ đã chọn (Suspend • @)"}
+                    >
+                      <PauseCircle className="w-3.5 h-3.5" />
+                      <span>{allSuspended ? `Bỏ tạm hoãn (${selectedUnknownWords.length})` : `Tạm hoãn (${selectedUnknownWords.length})`}</span>
+                    </button>
+                  );
+                })()}
+                <span>{selectedWordIds.size > 0 ? `Đã chọn ${selectedWordIds.size} / ${sortedWords.length} từ (5: Đã biết • @: Hoãn)` : `${sortedWords.length} từ`}</span>
+              </div>
             </div>
           )}
           <div 
@@ -1955,6 +2023,7 @@ export default function SavedWordsList({
                 const isDuplicate = textCounts.get(word.text)! > 1;
                 const actualIndex = (currentPage - 1) * ITEMS_PER_PAGE + index;
               const isSelected = selectedWordIds.has(word.id);
+              const isWordSuspended = !word.isKnown && Boolean(word.isSuspended);
               const hanziColorClass = word.isKnown
                 ? 'text-emerald-600 dark:text-emerald-400'
                 : 'text-[#16a34a] dark:text-green-400';
@@ -2053,10 +2122,12 @@ export default function SavedWordsList({
                 return (
                   <div
                     key={`compact-${word.id}-${index}`}
-                    className={`group relative flex items-center gap-2.5 sm:gap-3 cursor-pointer bg-white dark:bg-slate-900 border ${
+                    className={`group relative flex items-center gap-2.5 sm:gap-3 cursor-pointer border ${
                       isSelected 
                         ? 'border-[#16a34a] dark:border-[#22c55e] bg-emerald-50/60 dark:bg-emerald-950/30 ring-1 ring-[#16a34a]' 
-                        : 'border-slate-200 dark:border-slate-800 hover:border-[#16a34a] dark:hover:border-[#22c55e] hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                        : isWordSuspended
+                          ? 'bg-amber-50/75 dark:bg-amber-950/25 border-amber-300/90 dark:border-amber-700/70 hover:border-amber-400 dark:hover:border-amber-500'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-[#16a34a] dark:hover:border-[#22c55e] hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
                     } rounded-xl px-3 py-2 shadow-2xs transition-colors duration-150 w-full select-none min-h-[42px]`}
                     id={`saved-card-${word.id}`}
                     onMouseDown={(e) => handleWordMouseDown(e, word, index, paginatedWords)}
@@ -2107,6 +2178,29 @@ export default function SavedWordsList({
                     >
                       {word.translation || '(Chưa có nghĩa)'}
                     </span>
+                    {isWordSuspended && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 border border-amber-200 dark:border-amber-700/60 whitespace-nowrap shrink-0">
+                        Tạm hoãn
+                      </span>
+                    )}
+                    {!word.isKnown && onToggleSuspendWord && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          onToggleSuspendWord(word.id, !isWordSuspended);
+                        }}
+                        className={`p-1 rounded-lg transition-colors shrink-0 cursor-pointer ${
+                          isWordSuspended
+                            ? 'text-amber-700 bg-amber-100 hover:bg-amber-200 dark:text-amber-300 dark:bg-amber-900/50 dark:hover:bg-amber-900/80 ring-1 ring-amber-300 dark:ring-amber-700'
+                            : 'text-slate-400 hover:text-amber-600 dark:text-slate-500 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/30'
+                        }`}
+                        title={isWordSuspended ? "Bỏ tạm hoãn ôn tập (Anki Unsuspend • @)" : "Tạm hoãn ôn tập (Anki Suspend • @)"}
+                      >
+                        <PauseCircle className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 );
               }
@@ -2114,7 +2208,13 @@ export default function SavedWordsList({
               return (
                 <div
                   key={`${word.id}-${index}`}
-                  className={`group relative flex items-center gap-2 cursor-pointer bg-white dark:bg-slate-900 border-2 ${isSelected ? 'border-[#16a34a] dark:border-[#22c55e] bg-emerald-50/50 dark:bg-emerald-950/30 shadow-xs' : 'border-slate-200 dark:border-slate-800/80 hover:border-[#16a34a] dark:hover:border-[#22c55e]'} rounded-xl px-2.5 py-2 shadow-sm hover:shadow-md transition-colors duration-150 w-full select-none`}
+                  className={`group relative flex items-center gap-2 cursor-pointer border-2 ${
+                    isSelected
+                      ? 'border-[#16a34a] dark:border-[#22c55e] bg-emerald-50/50 dark:bg-emerald-950/30 shadow-xs'
+                      : isWordSuspended
+                        ? 'bg-amber-50/75 dark:bg-amber-950/25 border-amber-300/90 dark:border-amber-700/70 hover:border-amber-400 dark:hover:border-amber-500'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800/80 hover:border-[#16a34a] dark:hover:border-[#22c55e]'
+                  } rounded-xl px-2.5 py-2 shadow-sm hover:shadow-md transition-colors duration-150 w-full select-none`}
                   id={`saved-card-${word.id}`}
                   onMouseDown={(e) => handleWordMouseDown(e, word, index, paginatedWords)}
                   onMouseEnter={(e) => handleWordMouseEnter(e, word)}
@@ -2211,7 +2311,7 @@ export default function SavedWordsList({
                   </div>
                   
                   <div className="self-stretch flex shrink-0 flex-col items-end justify-between gap-1 pl-2">
-                    {/* Top-right: Folder on top, Created timestamp below */}
+                    {/* Top-right: Folder on top, Suspend badge & Created timestamp below */}
                     <div className="flex flex-col items-end gap-0.5 max-w-[165px] sm:max-w-[220px]">
                       <span
                         className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded-md max-w-[160px] sm:max-w-[215px]"
@@ -2222,22 +2322,31 @@ export default function SavedWordsList({
                           {word.folderId ? getFolderPath(word.folderId) : "Chưa phân loại"}
                         </span>
                       </span>
-                      {Boolean(word.savedAt) && (
-                        <span
-                          className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-medium text-slate-400 dark:text-slate-500 whitespace-nowrap"
-                          title="Thời gian tạo từ vựng"
-                        >
-                          <Clock className="w-3 h-3 shrink-0" />
-                          <span>
-                            {new Date(word.savedAt).toLocaleString("vi-VN", {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                              day: "2-digit",
-                              month: "2-digit",
-                              year: "numeric"
-                            })}
-                          </span>
-                        </span>
+                      {(isWordSuspended || Boolean(word.savedAt)) && (
+                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                          {isWordSuspended && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 border border-amber-200 dark:border-amber-700/60 whitespace-nowrap shrink-0">
+                              <PauseCircle className="w-3 h-3 shrink-0" /> Tạm hoãn
+                            </span>
+                          )}
+                          {Boolean(word.savedAt) && (
+                            <span
+                              className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-medium text-slate-400 dark:text-slate-500 whitespace-nowrap"
+                              title="Thời gian tạo từ vựng"
+                            >
+                              <Clock className="w-3 h-3 shrink-0" />
+                              <span>
+                                {new Date(word.savedAt).toLocaleString("vi-VN", {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                  day: "2-digit",
+                                  month: "2-digit",
+                                  year: "numeric"
+                                })}
+                              </span>
+                            </span>
+                          )}
+                        </div>
                       )}
                     </div>
 
@@ -2302,6 +2411,24 @@ export default function SavedWordsList({
                       >
                         <Dumbbell className="w-3.5 h-3.5" />
                       </button>
+                      {!word.isKnown && onToggleSuspendWord && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            onToggleSuspendWord(word.id, !isWordSuspended);
+                          }}
+                          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                            isWordSuspended
+                              ? 'text-amber-700 bg-amber-100 hover:bg-amber-200 dark:text-amber-300 dark:bg-amber-900/50 dark:hover:bg-amber-900/80 ring-1 ring-amber-300 dark:ring-amber-700'
+                              : 'text-slate-400 hover:text-amber-600 dark:text-slate-500 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/30'
+                          }`}
+                          title={isWordSuspended ? "Bỏ tạm hoãn ôn tập (Anki Unsuspend • @)" : "Tạm hoãn ôn tập (Anki Suspend • @)"}
+                        >
+                          <PauseCircle className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -2600,6 +2727,31 @@ export default function SavedWordsList({
                         </div>
                       </button>
                     )}
+                    {onToggleSuspendWord && (() => {
+                      const unknownTargets = targetIds
+                        .map(id => savedWords.find(w => w.id === id))
+                        .filter((w): w is SavedWord => Boolean(w && !w.isKnown));
+                      if (unknownTargets.length === 0) return null;
+                      const allUnknownSuspended = unknownTargets.every(w => w.isSuspended);
+                      return (
+                        <button
+                          className="w-full text-left px-4 py-2.5 text-sm font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-900/20 flex items-center gap-2 transition-colors cursor-pointer"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleSuspendWord(unknownTargets.map(w => w.id), !allUnknownSuspended);
+                            if (isBulk) clearSelection();
+                            setContextMenu(null);
+                          }}
+                        >
+                          <PauseCircle className="w-4 h-4 text-amber-500" />
+                          <span>
+                            {allUnknownSuspended
+                              ? `Bỏ tạm hoãn (${isBulk ? `${unknownTargets.length} từ • ` : ''}Phím @)`
+                              : `Tạm hoãn · Suspend (${isBulk ? `${unknownTargets.length} từ • ` : ''}Phím @)`}
+                          </span>
+                        </button>
+                      );
+                    })()}
                     {onToggleWordStatus && (
                       <button 
                         className="w-full text-left px-4 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2 transition-colors cursor-pointer"

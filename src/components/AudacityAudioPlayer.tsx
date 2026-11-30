@@ -50,6 +50,7 @@ import { getMicrophoneStream } from '../microphone';
 import { speakMandarin, normalizeAudioMimeType } from '../utils/speech';
 import { getHskLevel } from '../utils/hskLookup';
 import { getPartOfSpeechTextColor, getHskTextColor } from '../utils/wordTypeColors';
+import WordInfoPopover from './WordInfoPopover';
 import { isValidTranslation, resolveSyncedWordData } from '../utils/wordDataSync';
 import YouglishModal from './YouglishModal';
 import GoogleImagesModal from './GoogleImagesModal';
@@ -8440,100 +8441,34 @@ export default function AudacityAudioPlayer({
       )}
 
       {/* 8. CONTEXT MENU TỪ VỰNG: Mode 'info' (Chuột trái) & Mode 'tools' (Chuột phải) - Giống hệt phần đọc TextReader */}
-      {wordContextMenu && wordContextMenu.mode === 'info' && (
-        <div
-          key={`${wordContextMenu.token.text}-${wordContextMenu.x}-${wordContextMenu.top ?? wordContextMenu.bottom}`}
-          ref={contextMenuRef}
-          id="listening-word-context-menu"
-          className="fixed z-[100010] bg-white/98 dark:bg-slate-900/98 backdrop-blur-xl border border-slate-200/85 dark:border-slate-800/90 rounded-2xl shadow-[0_10px_30px_-5px_rgba(15,23,42,0.12),0_4px_12px_-2px_rgba(15,23,42,0.06)] px-4 pt-3.5 pb-3 flex flex-col items-center min-w-[220px] max-w-[280px] word-popover-enter"
-          style={{
-            top: wordContextMenu.top !== undefined ? `${wordContextMenu.top}px` : undefined,
-            bottom: wordContextMenu.bottom !== undefined ? `${wordContextMenu.bottom}px` : undefined,
-            left: `${wordContextMenu.x}px`,
-          }}
-          onMouseDown={(e) => e.stopPropagation()}
-          onMouseUp={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-        >
-          {/* Nút đóng ở góc trên bên phải */}
-          <button
-            onClick={closeWordContextMenu}
-            className="absolute top-2.5 right-2.5 p-1 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 transition-colors cursor-pointer"
-            title="Đóng"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-
-          {(() => {
-            const savedMatch = savedWords.find(w => w.text === wordContextMenu.token.text);
-            const customEntry = customDict?.[wordContextMenu.token.text];
-            const extraEntry = lookedUpTokensRef.current[wordContextMenu.token.text];
-            const synced = resolveSyncedWordData(wordContextMenu.token.text, {
-              savedWord: savedMatch,
-              customEntry,
-              extraEntry,
-              token: wordContextMenu.token,
-            });
-            const pinyinText = synced.pinyin;
-            const hsk = synced.hskLevel;
-            const partOfSpeech = synced.partOfSpeech;
-            const translation = synced.translation;
-
-            return (
-              <>
-                {/* 1. Nhóm Từ vựng: Pinyin ở trên, Chữ Hán xanh lá ở dưới */}
-                <div
-                  onClick={() => speakMandarin(wordContextMenu.token.text)}
-                  className="flex flex-col items-center justify-center cursor-pointer group hover:opacity-85 transition-all duration-150 active:scale-95 px-4"
-                  title="Nhấp để nghe phát âm"
-                >
-                  {pinyinText && (
-                    <span className="text-[14px] font-mono font-medium text-blue-600 dark:text-blue-400 mb-1.5 tracking-wide leading-tight">
-                      {pinyinText}
-                    </span>
-                  )}
-                  <span
-                    className="text-[26px] font-bold text-[#32CD32] tracking-tight text-center leading-none"
-                    style={{ fontFamily: '"Microsoft YaHei", "微软雅黑", sans-serif' }}
-                  >
-                    {wordContextMenu.token.text}
-                  </span>
-                </div>
-
-                {/* 2. Nhóm Nghĩa: Ngăn cách bằng đường kẻ mảnh thoáng đãng thay vì khung hộp lồng ghép */}
-                <div className="w-full text-center py-2 my-2 border-y border-slate-100 dark:border-slate-800/80 px-1">
-                  <p className="text-[15.5px] font-semibold text-slate-900 dark:text-white leading-snug break-words">
-                    {translation || '(Chưa có nghĩa)'}
-                  </p>
-                </div>
-
-                {/* 3. Nhóm Thông tin Loại từ & Cấp độ HSK: Cỡ chữ cân đối, phân tách bằng dấu chấm tròn mảnh */}
-                {(partOfSpeech || hsk) && (
-                  <div className="flex items-center justify-center gap-2 flex-wrap w-full pt-0.5">
-                    {partOfSpeech && (
-                      <span className={`text-[13.5px] font-semibold ${getPartOfSpeechTextColor(partOfSpeech)}`}>
-                        {partOfSpeech}
-                      </span>
-                    )}
-                    {partOfSpeech && hsk && (
-                      <span className="text-[12px] text-slate-300 dark:text-slate-600 select-none">•</span>
-                    )}
-                    {hsk && (
-                      <span className={`text-[13.5px] font-semibold ${getHskTextColor(hsk)}`}>
-                        {hsk}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </>
-            );
-          })()}
-        </div>
-      )}
+      {wordContextMenu && wordContextMenu.mode === 'info' && (() => {
+        const savedMatch = savedWords.find(w => w.text === wordContextMenu.token.text);
+        const customEntry = customDict?.[wordContextMenu.token.text];
+        const extraEntry = lookedUpTokensRef.current[wordContextMenu.token.text];
+        const synced = resolveSyncedWordData(wordContextMenu.token.text, {
+          savedWord: savedMatch,
+          customEntry,
+          extraEntry,
+          token: wordContextMenu.token,
+        });
+        return (
+          <WordInfoPopover
+            key={`${wordContextMenu.token.text}-${wordContextMenu.x}-${wordContextMenu.top ?? wordContextMenu.bottom}`}
+            ref={contextMenuRef}
+            id="listening-word-context-menu"
+            zIndexClass="z-[100010]"
+            wordText={wordContextMenu.token.text}
+            pinyinText={synced.pinyin}
+            translation={synced.translation}
+            partOfSpeech={synced.partOfSpeech}
+            hsk={synced.hskLevel}
+            x={wordContextMenu.x}
+            top={wordContextMenu.top}
+            bottom={wordContextMenu.bottom}
+            onClose={closeWordContextMenu}
+          />
+        );
+      })()}
 
       {/* CHUỘT PHẢI: Chỉ hiện các icon công cụ giống hệt phần đọc TextReader */}
       {wordContextMenu && wordContextMenu.mode === 'tools' && (

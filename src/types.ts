@@ -33,6 +33,7 @@ export interface SavedWord {
   example?: ExampleSentence;
   savedAt: number;
   isKnown?: boolean;
+  isSuspended?: boolean;
   folderId?: string | null;
   folderUpdatedAt?: number;
   imageUrl?: string;

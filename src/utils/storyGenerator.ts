@@ -1,4 +1,5 @@
 import { Folder, SavedWord } from '../types';
+import { compareWordsDefaultOrder } from './wordDataSync';
 
 export type StoryFormat = 'dialogue' | 'passage';
 export type StoryFilterType = 'vocab' | 'folder' | 'topic';
@@ -48,21 +49,7 @@ export function getDescendantFolderIds(
 }
 
 export function sortWordsForStoryContext<T extends Partial<SavedWord>>(words: T[]): T[] {
-  const getHskWeight = (level?: string) => {
-    if (!level) return 3.5;
-    const match = level.match(/HSK\s*(\d+)/i);
-    if (match) return parseInt(match[1], 10);
-    return 3.5;
-  };
-
-  return [...words].sort((a, b) => {
-    const weightA = getHskWeight(a.hskLevel);
-    const weightB = getHskWeight(b.hskLevel);
-    if (weightA !== weightB) {
-      return weightA - weightB;
-    }
-    return (b.savedAt || 0) - (a.savedAt || 0);
-  });
+  return [...words].sort(compareWordsDefaultOrder);
 }
 
 export function buildNotebookVocabularyContext(savedWords: SavedWord[]): string {

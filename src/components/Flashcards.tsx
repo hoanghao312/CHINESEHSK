@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from "motion/react";
 import { speakMandarin, prefetchMandarinSpeech, cancelSpeech } from "../utils/speech";
 import CustomFolderSelect from "./CustomFolderSelect";
 import { calculateSM2 } from "../utils/sm2";
-import { Loader2, ArrowRight, RotateCcw, Volume2, Check, X, BrainCircuit, RefreshCw, Maximize2, Minimize2, ArrowLeftRight, Folder as FolderIcon, FolderTree, Layers, Video, Image as ImageIcon } from "lucide-react";
+import { Loader2, ArrowRight, RotateCcw, Volume2, Check, X, BrainCircuit, RefreshCw, Maximize2, Minimize2, ArrowLeftRight, Folder as FolderIcon, FolderTree, Layers, Video, Image as ImageIcon, PauseCircle } from "lucide-react";
 import RadicalBreakdownModal from "./RadicalBreakdownModal";
 import YouglishModal from "./YouglishModal";
 import GoogleImagesModal from "./GoogleImagesModal";
@@ -17,6 +17,7 @@ interface FlashcardsProps {
   initialFolderId?: string | null;
   onReviewWord: (id: string, grade: number, mode: 'zh-vi' | 'vi-zh') => void; 
   onToggleWordStatus?: (id: string, isKnown: boolean) => void;
+  onToggleSuspendWord?: (id: string | string[], isSuspended?: boolean) => void;
   onResetProgress?: (folderId: string | null, mode: 'zh-vi' | 'vi-zh') => void;
   onClose: () => void;
   learningMode: 'zh-vi' | 'vi-zh';
@@ -24,7 +25,7 @@ interface FlashcardsProps {
   onOpenRadicalBreakdown?: (word: string) => void;
 }
 
-export default function Flashcards({ words, folders = [], initialFolderId = null, onReviewWord, onToggleWordStatus, onResetProgress, onClose, learningMode, onChangeMode, onOpenRadicalBreakdown }: FlashcardsProps) {
+export default function Flashcards({ words, folders = [], initialFolderId = null, onReviewWord, onToggleWordStatus, onToggleSuspendWord, onResetProgress, onClose, learningMode, onChangeMode, onOpenRadicalBreakdown }: FlashcardsProps) {
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(initialFolderId);
   const [includeSubfolders, setIncludeSubfolders] = useState<boolean>(true);
   const [dueWords, setDueWords] = useState<SavedWord[]>([]);
@@ -86,7 +87,7 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
     const now = Date.now();
     const due = words.filter(w => {
       if (!matchesSelectedFolder(w.folderId)) return false;
-      if (w.isKnown) return false;
+      if (w.isKnown || w.isSuspended) return false;
       const nextReviewDate = learningMode === 'zh-vi' ? w.nextReviewDateZhVi : w.nextReviewDateViZh;
       return !nextReviewDate || nextReviewDate <= now;
     });
@@ -207,6 +208,35 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
     }
   };
 
+  const handleSuspendCard = () => {
+    if (!currentWord) return;
+    if (!hasStartedSession) setHasStartedSession(true);
+
+    if (onToggleSuspendWord) {
+      onToggleSuspendWord(currentWord.id, true);
+    } else {
+      try {
+        const stored = localStorage.getItem("saved_chinese_words");
+        if (stored) {
+          const list: SavedWord[] = JSON.parse(stored);
+          const updated = list.map(w => w.id === currentWord.id ? { ...w, isSuspended: true, lastModified: Date.now() } : w);
+          localStorage.setItem("saved_chinese_words", JSON.stringify(updated));
+        }
+      } catch (err) {
+        console.error("Error suspending word:", err);
+      }
+    }
+
+    setCompletedCount(prev => prev + 1);
+
+    if (currentIndex < dueWords.length - 1) {
+      setCurrentIndex(prev => prev + 1);
+      setShowAnswer(false);
+    } else {
+      setSessionCompleted(true);
+    }
+  };
+
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -214,6 +244,13 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
       if (isTextInput) return;
       if (isInternalRadicalOpen || showYouglish || showGoogleImages) return;
       if (!currentWord || sessionCompleted) return;
+
+      // Phím tắt @ (Shift+2) để tạm hoãn thẻ (Anki Toggle Suspend)
+      if (e.key === '@' || (e.shiftKey && e.code === 'Digit2')) {
+        e.preventDefault();
+        handleSuspendCard();
+        return;
+      }
 
       // Phím tắt số 5 để chuyển từ vựng sang phần đã biết
       if (e.key === '5' || e.code === 'Digit5' || e.code === 'Numpad5') {
@@ -247,13 +284,13 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentWord, showAnswer, sessionCompleted, dueWords, currentIndex, hasStartedSession, learningMode, onReviewWord, onToggleWordStatus, hanziInput, isInternalRadicalOpen, showYouglish, showGoogleImages]);
+  }, [currentWord, showAnswer, sessionCompleted, dueWords, currentIndex, hasStartedSession, learningMode, onReviewWord, onToggleWordStatus, onToggleSuspendWord, hanziInput, isInternalRadicalOpen, showYouglish, showGoogleImages]);
 
   const containerClass = isExpanded 
     ? "fixed inset-0 z-50 bg-white/95 dark:bg-slate-900/95 backdrop-blur flex flex-col items-center overflow-y-auto px-4 py-4 sm:py-6"
     : "max-w-xl mx-auto py-4 flex flex-col items-center";
 
-  const totalWordsInFolder = words.filter(w => !w.isKnown && matchesSelectedFolder(w.folderId)).length;
+  const totalWordsInFolder = words.filter(w => !w.isKnown && !w.isSuspended && matchesSelectedFolder(w.folderId)).length;
 
   return (
     <div className={containerClass}>
@@ -411,9 +448,20 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
                     className="absolute inset-0 w-full h-full backface-hidden rounded-3xl p-6 md:p-8 flex flex-col items-center justify-between bg-white text-slate-800 border-2 border-slate-200/90 dark:bg-slate-900 dark:border-slate-800 dark:text-slate-100 shadow-xl hover:border-amber-400 dark:hover:border-amber-600 transition-colors overflow-hidden"
                     style={{ backfaceVisibility: 'hidden', WebkitBackfaceVisibility: 'hidden' }}
                   >
-                    {/* Top Action Buttons (Front Face) - Bỏ icon chiết tự ở mặt trước, chỉ giữ nút phát âm khi học Hán-Việt */}
-                    {learningMode === 'zh-vi' && (
-                      <div className="absolute top-4 right-4 z-10">
+                    {/* Top Action Buttons (Front Face) */}
+                    <div className="absolute top-4 right-4 z-10 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSuspendCard();
+                        }}
+                        className="p-2.5 rounded-full hover:bg-amber-50 dark:hover:bg-amber-950/40 transition-colors text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 bg-white/90 dark:bg-slate-800/90 border border-slate-100 dark:border-slate-700/70 shadow-xs cursor-pointer"
+                        title="Tạm hoãn thẻ này (Anki Suspend • @)"
+                      >
+                        <PauseCircle className="w-4 h-4" />
+                      </button>
+                      {learningMode === 'zh-vi' && (
                         <button 
                           type="button"
                           onClick={handleSpeak}
@@ -422,8 +470,8 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
                         >
                           <Volume2 className="w-4 h-4" />
                         </button>
-                      </div>
-                    )}
+                      )}
+                    </div>
 
                     <div className="w-full flex-1 flex flex-col items-center justify-center py-2">
                       {learningMode === 'zh-vi' ? (
@@ -528,6 +576,17 @@ export default function Flashcards({ words, folders = [], initialFolderId = null
                         title="Phát âm"
                       >
                         <Volume2 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSuspendCard();
+                        }}
+                        className="p-2.5 rounded-full hover:bg-amber-50 dark:hover:bg-amber-950/40 text-amber-500 hover:text-amber-600 dark:text-amber-400 transition-colors bg-white/95 dark:bg-slate-800/90 border border-slate-100 dark:border-slate-700/70 shadow-xs cursor-pointer"
+                        title="Tạm hoãn thẻ này (Anki Suspend • @)"
+                      >
+                        <PauseCircle className="w-4 h-4" />
                       </button>
                     </div>
 

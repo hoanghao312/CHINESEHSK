@@ -14,6 +14,7 @@ export const isUntouchedSampleWord = (w: SavedWord): boolean => {
   if (!w?.id || !w.id.startsWith("sample-")) return false;
   return (
     !w.isKnown &&
+    !w.isSuspended &&
     !w.folderId &&
     !w.lastModified &&
     !(w as any).lastResetAt &&
@@ -638,6 +639,9 @@ export const detectSyncConflict = (params: {
       const diffParts: string[] = [];
       if (localReps !== cloudReps || Boolean(lw.isKnown) !== Boolean(cw.isKnown)) {
         diffParts.push(`tiến độ ôn (${localReps} vs ${cloudReps})`);
+      }
+      if (Boolean(lw.isSuspended) !== Boolean(cw.isSuspended)) {
+        diffParts.push('trạng thái tạm hoãn');
       }
       if ((lw.folderId ?? null) !== (cw.folderId ?? null)) {
         diffParts.push('vị trí thư mục');
