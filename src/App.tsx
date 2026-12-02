@@ -3537,6 +3537,41 @@ useEffect(() => {
         </div>
       </header>
 
+      {/* Thanh tiến độ đồng bộ nổi gọn khi đang ở tab khác */}
+      {isSyncingNow && mainTab !== 'account' && !activeConflict && (
+        <div className="fixed top-14 sm:top-16 right-3 sm:right-6 z-40 w-[265px] sm:w-[320px] bg-white/95 backdrop-blur-md border border-indigo-200 rounded-2xl shadow-lg p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs font-bold text-indigo-700">
+            <span className="flex items-center gap-1.5 truncate">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <span className="truncate">
+                {syncStatus === 'pushing' ? 'Đang đẩy đồng bộ lên Cloud' : 'Đang tải đồng bộ từ Cloud'}
+              </span>
+            </span>
+            <span className="tabular-nums shrink-0">{syncCompletionPercent}%</span>
+          </div>
+          <div className="w-full h-2 bg-indigo-100 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-indigo-600 rounded-full transition-all duration-200"
+              style={{ width: `${syncCompletionPercent}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+            <span className="tabular-nums">
+              Thời gian: <strong>{formatSyncDuration(syncElapsedSec)}</strong>
+              {syncRemainingEtaSec !== null ? ` • Còn ~${formatSyncDuration(syncRemainingEtaSec)}` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={handleStopSync}
+              className="text-slate-400 hover:text-rose-600 p-0.5 rounded transition-colors cursor-pointer"
+              title="Dừng đồng bộ"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Container Layout */}
       <div className={`flex-1 w-full mx-auto flex flex-col ${
         isCurrentlyInListeningRoom

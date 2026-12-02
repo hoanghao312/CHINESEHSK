@@ -405,6 +405,15 @@ export default function SavedLessonsList({
                         <div className="text-center py-12 px-4 flex-1 flex flex-col items-center justify-center bg-slate-50/50 dark:bg-slate-800/30 rounded-3xl border border-slate-100 dark:border-slate-700/50 border-dashed gap-3">
                           <FileText className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto" />
                           <p className="text-slate-500 dark:text-slate-400">Chưa có bài đọc nào ở đây.</p>
+                          {activeFolderId !== null && activeFolderId !== 'all' && activeFolderId !== 'uncategorized' && (
+                            <button
+                              type="button"
+                              onClick={() => openStoryModalForFolder(activeFolderId)}
+                              className="px-3.5 py-2 text-xs sm:text-sm font-medium bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-900/30 dark:text-amber-300 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 rounded-full transition-colors flex items-center cursor-pointer shadow-xs"
+                            >
+                              <span className="font-semibold mr-1.5">✨</span> Tạo câu chuyện cho thư mục này
+                            </button>
+                          )}
                         </div>
                       ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
