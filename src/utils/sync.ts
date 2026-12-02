@@ -7,6 +7,7 @@ import {
   SyncTombstoneMap,
   SyncDatasetPayload,
   SyncConflictDetail,
+  SyncConflictFieldDiff,
   SyncConflictReport,
 } from "../types";
 
@@ -597,7 +598,10 @@ export const detectSyncConflict = (params: {
   if (baseDataHash && cloudHash === baseDataHash) return null;
 
   const reasons: string[] = [];
-  const divergentItems: SyncConflictDetail[] = [];
+  const wordDiffs: SyncConflictDetail[] = [];
+  const lessonDiffs: SyncConflictDetail[] = [];
+  let totalWordDiffs = 0;
+  let totalLessonDiffs = 0;
 
   const localSummary = summarizeDataset(effLocal);
   const cloudSummary = summarizeDataset(effCloud);
@@ -612,7 +616,27 @@ export const detectSyncConflict = (params: {
     reasons.push(`Số bài học lệch nhau (Máy này: ${localSummary.lessonsCount}, Cloud: ${cloudSummary.lessonsCount})`);
   }
 
-  // Sample word differences
+  const localFolderNameById = new Map<string, string>();
+  (effLocal.folders || []).forEach((f) => {
+    if (f?.id) localFolderNameById.set(f.id, f.name || f.id);
+  });
+  const cloudFolderNameById = new Map<string, string>();
+  (effCloud.folders || []).forEach((f) => {
+    if (f?.id) cloudFolderNameById.set(f.id, f.name || f.id);
+  });
+  const resolveFolderLabel = (folderId: string | null | undefined, map: Map<string, string>): string => {
+    if (!folderId) return 'Chưa phân loại';
+    return map.get(folderId) || 'Thư mục khác';
+  };
+  const formatWordStatusSummary = (w: SavedWord, folderMap: Map<string, string>): string => {
+    const status = w.isKnown ? 'Đã biết' : w.isSuspended ? 'Đang tạm hoãn' : 'Đang học';
+    const reps = (w.repetitionCountZhVi || 0) + (w.repetitionCountViZh || 0);
+    const folder = w.folderId ? ` • ${resolveFolderLabel(w.folderId, folderMap)}` : '';
+    return `Có (${status}, ôn ${reps} lần${folder})`;
+  };
+
+  // Word differences (collected separately from lessons)
+  const MAX_DETAIL_ITEMS_PER_GROUP = 100;
   const localByText = new Map<string, SavedWord>();
   effLocal.savedWords.forEach((w) => localByText.set(w.text || w.id, w));
   const cloudByText = new Map<string, SavedWord>();
@@ -620,104 +644,222 @@ export const detectSyncConflict = (params: {
 
   const seenKeys = new Set<string>();
   for (const lw of effLocal.savedWords) {
-    if (divergentItems.length >= 12) break;
     const key = lw.text || lw.id;
     seenKeys.add(key);
     const cw = cloudByText.get(key);
     if (!cw) {
-      divergentItems.push({
-        entityType: 'word',
-        key,
-        label: lw.text || key,
-        reason: 'Chỉ có trên máy này',
-        localUpdatedAt: getWordActivityTimestamp(lw),
-        cloudUpdatedAt: 0,
-      });
+      totalWordDiffs++;
+      if (wordDiffs.length < MAX_DETAIL_ITEMS_PER_GROUP) {
+        wordDiffs.push({
+          entityType: 'word',
+          key,
+          label: lw.text || key,
+          reason: 'Chỉ có trên máy này',
+          diffs: [
+            {
+              field: 'Hiện diện',
+              localValue: formatWordStatusSummary(lw, localFolderNameById),
+              cloudValue: 'Chưa có',
+            },
+          ],
+          localUpdatedAt: getWordActivityTimestamp(lw),
+          cloudUpdatedAt: 0,
+        });
+      }
     } else {
       const localReps = (lw.repetitionCountZhVi || 0) + (lw.repetitionCountViZh || 0);
       const cloudReps = (cw.repetitionCountZhVi || 0) + (cw.repetitionCountViZh || 0);
       const diffParts: string[] = [];
-      if (localReps !== cloudReps || Boolean(lw.isKnown) !== Boolean(cw.isKnown)) {
-        diffParts.push(`tiến độ ôn (${localReps} vs ${cloudReps})`);
-      }
+      const diffs: SyncConflictFieldDiff[] = [];
+
       if (Boolean(lw.isSuspended) !== Boolean(cw.isSuspended)) {
         diffParts.push('trạng thái tạm hoãn');
+        diffs.push({
+          field: 'Tạm hoãn',
+          localValue: lw.isSuspended ? 'Đang tạm hoãn' : 'Không tạm hoãn',
+          cloudValue: cw.isSuspended ? 'Đang tạm hoãn' : 'Không tạm hoãn',
+        });
+      }
+      if (Boolean(lw.isKnown) !== Boolean(cw.isKnown)) {
+        diffParts.push('trạng thái học');
+        diffs.push({
+          field: 'Trạng thái',
+          localValue: lw.isKnown ? 'Đã biết' : 'Chưa biết',
+          cloudValue: cw.isKnown ? 'Đã biết' : 'Chưa biết',
+        });
+      }
+      if (localReps !== cloudReps) {
+        diffParts.push(`số lần ôn (${localReps} vs ${cloudReps})`);
+        diffs.push({
+          field: 'Số lần ôn',
+          localValue: `${localReps} lần`,
+          cloudValue: `${cloudReps} lần`,
+        });
       }
       if ((lw.folderId ?? null) !== (cw.folderId ?? null)) {
         diffParts.push('vị trí thư mục');
+        diffs.push({
+          field: 'Thư mục',
+          localValue: resolveFolderLabel(lw.folderId, localFolderNameById),
+          cloudValue: resolveFolderLabel(cw.folderId, cloudFolderNameById),
+        });
       }
-      if ((lw.translation || '') !== (cw.translation || '') || (lw.pinyin || '') !== (cw.pinyin || '')) {
-        diffParts.push('nội dung nghĩa/pinyin');
+      if ((lw.pinyin || '') !== (cw.pinyin || '')) {
+        diffParts.push('pinyin');
+        diffs.push({
+          field: 'Pinyin',
+          localValue: lw.pinyin || '(trống)',
+          cloudValue: cw.pinyin || '(trống)',
+        });
+      }
+      if ((lw.translation || '') !== (cw.translation || '')) {
+        diffParts.push('nghĩa');
+        diffs.push({
+          field: 'Nghĩa',
+          localValue: lw.translation || '(trống)',
+          cloudValue: cw.translation || '(trống)',
+        });
       }
       if (diffParts.length > 0) {
-        divergentItems.push({
+        totalWordDiffs++;
+        if (wordDiffs.length < MAX_DETAIL_ITEMS_PER_GROUP) {
+          wordDiffs.push({
+            entityType: 'word',
+            key,
+            label: lw.text || key,
+            reason: `Khác ${diffParts.join(', ')}`,
+            diffs,
+            localUpdatedAt: getWordActivityTimestamp(lw),
+            cloudUpdatedAt: getWordActivityTimestamp(cw),
+          });
+        }
+      }
+    }
+  }
+  for (const cw of effCloud.savedWords) {
+    const key = cw.text || cw.id;
+    if (seenKeys.has(key)) continue;
+    if (!localByText.has(key)) {
+      totalWordDiffs++;
+      if (wordDiffs.length < MAX_DETAIL_ITEMS_PER_GROUP) {
+        wordDiffs.push({
           entityType: 'word',
           key,
-          label: lw.text || key,
-          reason: `Khác ${diffParts.join(', ')}`,
-          localUpdatedAt: getWordActivityTimestamp(lw),
+          label: cw.text || key,
+          reason: 'Chỉ có trên Cloud',
+          diffs: [
+            {
+              field: 'Hiện diện',
+              localValue: 'Chưa có',
+              cloudValue: formatWordStatusSummary(cw, cloudFolderNameById),
+            },
+          ],
+          localUpdatedAt: 0,
           cloudUpdatedAt: getWordActivityTimestamp(cw),
         });
       }
     }
   }
-  for (const cw of effCloud.savedWords) {
-    if (divergentItems.length >= 12) break;
-    const key = cw.text || cw.id;
-    if (seenKeys.has(key)) continue;
-    if (!localByText.has(key)) {
-      divergentItems.push({
-        entityType: 'word',
-        key,
-        label: cw.text || key,
-        reason: 'Chỉ có trên Cloud',
-        localUpdatedAt: 0,
-        cloudUpdatedAt: getWordActivityTimestamp(cw),
-      });
-    }
-  }
 
-  // Sample lesson differences
+  // Lesson differences (collected separately from words)
   const localLessonsById = new Map<string, SavedLesson>();
   effLocal.savedLessons.forEach((l) => localLessonsById.set(l.id, l));
   const cloudLessonsById = new Map<string, SavedLesson>();
   effCloud.savedLessons.forEach((l) => cloudLessonsById.set(l.id, l));
+  const formatLessonPresence = (lesson: SavedLesson, folderMap: Map<string, string>): string => {
+    const charCount = (lesson.text || '').length;
+    const folder = lesson.folderId ? ` • ${resolveFolderLabel(lesson.folderId, folderMap)}` : '';
+    return `Có (${charCount} chữ${folder})`;
+  };
+
   for (const ll of effLocal.savedLessons) {
-    if (divergentItems.length >= 15) break;
     const cl = cloudLessonsById.get(ll.id);
     if (!cl) {
-      divergentItems.push({
-        entityType: 'lesson',
-        key: ll.id,
-        label: ll.title,
-        reason: 'Bài học chỉ có trên máy này',
-        localUpdatedAt: getLessonActivityTimestamp(ll),
-        cloudUpdatedAt: 0,
-      });
-    } else if (ll.title !== cl.title || ll.text !== cl.text || (ll.folderId ?? null) !== (cl.folderId ?? null)) {
-      divergentItems.push({
-        entityType: 'lesson',
-        key: ll.id,
-        label: ll.title,
-        reason: 'Bài học đã được chỉnh sửa khác nhau',
-        localUpdatedAt: getLessonActivityTimestamp(ll),
-        cloudUpdatedAt: getLessonActivityTimestamp(cl),
-      });
+      totalLessonDiffs++;
+      if (lessonDiffs.length < MAX_DETAIL_ITEMS_PER_GROUP) {
+        lessonDiffs.push({
+          entityType: 'lesson',
+          key: ll.id,
+          label: ll.title,
+          reason: 'Bài học chỉ có trên máy này',
+          diffs: [
+            {
+              field: 'Hiện diện',
+              localValue: formatLessonPresence(ll, localFolderNameById),
+              cloudValue: 'Chưa có',
+            },
+          ],
+          localUpdatedAt: getLessonActivityTimestamp(ll),
+          cloudUpdatedAt: 0,
+        });
+      }
+    } else {
+      const diffParts: string[] = [];
+      const diffs: SyncConflictFieldDiff[] = [];
+      if (ll.title !== cl.title) {
+        diffParts.push('tiêu đề');
+        diffs.push({
+          field: 'Tiêu đề',
+          localValue: ll.title || '(không tên)',
+          cloudValue: cl.title || '(không tên)',
+        });
+      }
+      if ((ll.folderId ?? null) !== (cl.folderId ?? null)) {
+        diffParts.push('thư mục');
+        diffs.push({
+          field: 'Thư mục',
+          localValue: resolveFolderLabel(ll.folderId, localFolderNameById),
+          cloudValue: resolveFolderLabel(cl.folderId, cloudFolderNameById),
+        });
+      }
+      if (ll.text !== cl.text) {
+        diffParts.push('nội dung');
+        diffs.push({
+          field: 'Nội dung',
+          localValue: `${(ll.text || '').length} chữ`,
+          cloudValue: `${(cl.text || '').length} chữ`,
+        });
+      }
+      if (diffs.length > 0) {
+        totalLessonDiffs++;
+        if (lessonDiffs.length < MAX_DETAIL_ITEMS_PER_GROUP) {
+          lessonDiffs.push({
+            entityType: 'lesson',
+            key: ll.id,
+            label: ll.title,
+            reason: `Khác ${diffParts.join(', ')}`,
+            diffs,
+            localUpdatedAt: getLessonActivityTimestamp(ll),
+            cloudUpdatedAt: getLessonActivityTimestamp(cl),
+          });
+        }
+      }
     }
   }
   for (const cl of effCloud.savedLessons) {
-    if (divergentItems.length >= 15) break;
     if (!localLessonsById.has(cl.id)) {
-      divergentItems.push({
-        entityType: 'lesson',
-        key: cl.id,
-        label: cl.title,
-        reason: 'Bài học chỉ có trên Cloud',
-        localUpdatedAt: 0,
-        cloudUpdatedAt: getLessonActivityTimestamp(cl),
-      });
+      totalLessonDiffs++;
+      if (lessonDiffs.length < MAX_DETAIL_ITEMS_PER_GROUP) {
+        lessonDiffs.push({
+          entityType: 'lesson',
+          key: cl.id,
+          label: cl.title,
+          reason: 'Bài học chỉ có trên Cloud',
+          diffs: [
+            {
+              field: 'Hiện diện',
+              localValue: 'Chưa có',
+              cloudValue: formatLessonPresence(cl, cloudFolderNameById),
+            },
+          ],
+          localUpdatedAt: 0,
+          cloudUpdatedAt: getLessonActivityTimestamp(cl),
+        });
+      }
     }
   }
+
+  const divergentItems: SyncConflictDetail[] = [...wordDiffs, ...lessonDiffs];
 
   if (reasons.length === 0) {
     reasons.push('Cả máy này và Cloud đều có thay đổi khác nhau chưa đồng bộ.');
@@ -731,6 +873,8 @@ export const detectSyncConflict = (params: {
     cloudSummary,
     reasons,
     divergentItems,
+    totalWordDiffs,
+    totalLessonDiffs,
     localSnapshot: {
       ...effLocal,
       tombstones: combinedGraves,

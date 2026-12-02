@@ -126,9 +126,11 @@ export default function Practice({
 
   // Ordering exercises state
   const [orderingExercises, setOrderingExercises] = useState<OrderingExercise[]>([]);
+  const [orderingIndex, setOrderingIndex] = useState<number>(0);
   const [orderingAnswers, setOrderingAnswers] = useState<Record<number, {id: string, text: string}[]>>({});
   const [insertWordAnswers, setInsertWordAnswers] = useState<Record<number, string>>({});
-  const [orderingChecked, setOrderingChecked] = useState(false);
+  const [orderingChecked, setOrderingChecked] = useState<Record<number, boolean>>({});
+  const [showOrderingSummary, setShowOrderingSummary] = useState<boolean>(false);
   const [showPinyin, setShowPinyin] = useState(false);
   const [changingIndex, setChangingIndex] = useState<number | null>(null);
 
@@ -152,6 +154,7 @@ export default function Practice({
   const audacityPlayerContainerRef = useRef<HTMLDivElement | null>(null);
   const listeningResultRef = useRef<HTMLDivElement | null>(null);
   const orderingResultRef = useRef<HTMLDivElement | null>(null);
+  const practiceScrollRef = useRef<HTMLDivElement | null>(null);
   const grammarAbortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef<boolean>(true);
   const playRequestIdRef = useRef<number>(0);
@@ -371,6 +374,21 @@ export default function Practice({
             delete next[changedIdx];
             return next;
           });
+          setOrderingChecked(prev => {
+            const next = { ...prev };
+            delete next[changedIdx];
+            return next;
+          });
+          setExpandedOrderingAnalyses(prev => {
+            const next = { ...prev };
+            delete next[changedIdx];
+            return next;
+          });
+          setInsertWordAnswers(prev => {
+            const next = { ...prev };
+            delete next[changedIdx];
+            return next;
+          });
           return;
         }
       }
@@ -381,6 +399,10 @@ export default function Practice({
       setSentenceAnalyses({});
       setListeningIndex(0);
       setShowListeningSummary(false);
+      setOrderingChecked({});
+      setExpandedOrderingAnalyses({});
+      setOrderingIndex(0);
+      setShowOrderingSummary(false);
     } else {
       prevOrderingSentencesRef.current = [];
     }
@@ -543,24 +565,41 @@ export default function Practice({
     return score;
   };
 
+  const getSuspendedContextWords = (targetWords: { text: string }[]) => {
+    const excluded = new Set(targetWords.map((w) => w.text));
+    const seen = new Set<string>();
+    const result: { text: string }[] = [];
+    for (const w of allSavedWords || []) {
+      if (!w.isKnown && w.isSuspended && w.text && !excluded.has(w.text) && !seen.has(w.text)) {
+        seen.add(w.text);
+        result.push({ text: w.text });
+        if (result.length >= 800) break;
+      }
+    }
+    return result;
+  };
+
   const generatePractice = async (type: PracticeType, isAutoGenerate: boolean = false, isRetry: boolean = false) => {
     if (isGeneratingRef.current && !isRetry) return;
     setIsGenerating(true);
     isGeneratingRef.current = true;
     
-    setOrderingChecked(false);
+    setOrderingChecked({});
+    setOrderingIndex(0);
+    setShowOrderingSummary(false);
     setOrderingAnswers({});
     setInsertWordAnswers({});
+    setExpandedOrderingAnalyses({});
     
     try {
       const selectedWords = savedWords.slice(0, 50); // limit to avoid heavy payload
-      // Provide known words (up to 150) to the backend for sentence generation context
-      const knownWords = (allSavedWords || []).filter(w => w.isKnown).slice(0, 150);
+      // Provide suspended words (up to 800) to the backend as the sole allowed pool for remaining sentence words
+      const suspendedWords = getSuspendedContextWords(selectedWords);
       
       const response = await fetch('/api/practice/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ words: selectedWords, type, requiredTotal: 10, knownWords })
+        body: JSON.stringify({ words: selectedWords, type, requiredTotal: 10, suspendedWords })
       });
       if (!response.ok) {
         throw new Error(`API trả về lỗi: ${response.status}`);
@@ -686,7 +725,10 @@ export default function Practice({
 
       setOrderingExercises(selected);
       setOrderingAnswers({});
-      setOrderingChecked(false);
+      setInsertWordAnswers({});
+      setOrderingChecked({});
+      setOrderingIndex(0);
+      setShowOrderingSummary(false);
       const qList = buildListeningQuestions(selected);
       setListeningQuestions(qList);
     } else {
@@ -738,7 +780,10 @@ export default function Practice({
             
             setOrderingExercises(selected);
             setOrderingAnswers({});
-            setOrderingChecked(false);
+            setInsertWordAnswers({});
+            setOrderingChecked({});
+            setOrderingIndex(0);
+            setShowOrderingSummary(false);
           } else {
             generatePractice(autoGenerateType, true);
           }
@@ -783,17 +828,53 @@ export default function Practice({
     }
   }, [autoGenerateTimestamp, autoGenerateType, savedWordsKey]);
 
+  const isOrderingExerciseCorrect = (ex: OrderingExercise, idx: number): boolean => {
+    const normalize = (str: string) => (str || '').replace(/[\s.,!?。，！？、]/g, '');
+    if (ex.type === 'insert_word') {
+      return insertWordAnswers[idx] === ex.correctOption;
+    }
+    const userAnswer = orderingAnswers[idx] || [];
+    return normalize(userAnswer.map(u => u.text).join('')) === normalize(ex.correctSentence);
+  };
+
   const calculateOrderingScore = () => {
     let score = 0;
-    const normalize = (str) => (str || '').replace(/[\s.,!?。，！？、]/g, '');
     orderingExercises.forEach((ex, i) => {
-      if (ex.type === 'insert_word') {
-        if (insertWordAnswers[i] === ex.correctOption) score++;
-      } else {
-        if (normalize(orderingAnswers[i]?.map(u => u.text).join('')) === normalize(ex.correctSentence)) score++;
-      }
+      if (isOrderingExerciseCorrect(ex, i)) score++;
     });
     return score;
+  };
+
+  const handleCheckOrderingQuestion = (idx: number) => {
+    const nextChecked = { ...orderingChecked, [idx]: true };
+    setOrderingChecked(nextChecked);
+
+    if (onUpdateWord) {
+      const scoreMap: Record<string, { correct: number; total: number }> = {};
+      orderingExercises.forEach((ex, i) => {
+        if (!nextChecked[i]) return;
+        let word = ex.targetWord ? savedWords.find(w => w.text === ex.targetWord) : null;
+        if (!word) word = savedWords.find(w => ex.correctSentence && ex.correctSentence.includes(w.text));
+        if (!word) return;
+        if (!scoreMap[word.id]) scoreMap[word.id] = { correct: 0, total: 0 };
+        scoreMap[word.id].total += 1;
+        if (isOrderingExerciseCorrect(ex, i)) scoreMap[word.id].correct += 1;
+      });
+      Object.keys(scoreMap).forEach(wordId => {
+        const stats = scoreMap[wordId];
+        const newScore = Math.round((stats.correct / stats.total) * 10);
+        const word = savedWords.find(w => w.id === wordId);
+        const highestScore = Math.max(newScore, word?.lastPracticeScore || 0);
+        onUpdateWord(wordId, { lastPracticeScore: highestScore });
+      });
+    }
+
+    setTimeout(() => {
+      orderingResultRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest'
+      });
+    }, 120);
   };
 
   const handleChangeExercise = async (index: number, currentEx: any, type: PracticeType) => {
@@ -809,10 +890,11 @@ export default function Practice({
         return;
       }
 
+      const suspendedWords = getSuspendedContextWords([word]);
       const response = await fetch('/api/practice/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ words: [word], type, requiredTotal: 1, sentenceIndex: index })
+        body: JSON.stringify({ words: [word], type, requiredTotal: 1, sentenceIndex: index, suspendedWords })
       });
 
       if (!response.ok) throw new Error("API lỗi");
@@ -1053,7 +1135,7 @@ export default function Practice({
         </div>
       </div>
       
-      <div className="w-full flex-1 overflow-y-auto pb-4 custom-scrollbar pr-1 flex flex-col items-center">
+      <div ref={practiceScrollRef} className="w-full flex-1 overflow-y-auto pb-2 custom-scrollbar pr-1 flex flex-col items-center">
         {/* Listening Tab */}
         {activeTab === 'listening' && (
           <div className="w-full flex flex-col gap-2 animate-in fade-in slide-in-from-bottom-2 duration-300">
@@ -1890,7 +1972,7 @@ export default function Practice({
 
         {/* Ordering Tab */}
         {activeTab === 'ordering' && (
-          <div className="flex flex-col gap-6 w-full">
+          <div className="flex flex-col gap-3 w-full">
             {orderingExercises.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-20 text-center">
                 <div className="w-20 h-20 bg-blue-50 dark:bg-blue-900/20 text-blue-500 rounded-3xl flex items-center justify-center mb-6 shadow-sm">
@@ -1907,89 +1989,307 @@ export default function Practice({
                     {isGenerating ? <Loader2 className="w-5 h-5 animate-spin" /> : <RefreshCw className="w-5 h-5" />}
                     {isGenerating ? 'Đang tạo bài tập...' : 'Tạo bài tập mới'}
                   </button>
-                  
+                </div>
+              </div>
+            ) : showOrderingSummary ? (
+              /* Summary Scoreboard View (matching Listening) */
+              <div className="flex flex-col gap-6 w-full animate-in fade-in duration-300">
+                <div className="bg-gradient-to-br from-blue-50 via-white to-blue-50/50 dark:from-slate-800 dark:via-slate-900 dark:to-slate-800 rounded-3xl p-6 md:p-8 w-full text-center border border-blue-100 dark:border-slate-700 shadow-xl">
+                  <div className="inline-flex p-3.5 rounded-2xl bg-amber-100 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 mb-3 shadow-xs">
+                    <Trophy className="w-8 h-8" />
+                  </div>
+                  <h4 className="text-xl font-bold text-slate-800 dark:text-slate-100 mb-1">Kết quả bài Sắp xếp câu</h4>
+                  <div className="text-5xl font-black text-blue-600 dark:text-blue-400 my-3">
+                    {calculateOrderingScore()} <span className="text-2xl text-slate-400 font-semibold">/ {orderingExercises.length}</span>
+                  </div>
+
+                  <p className="text-sm font-medium mb-5 text-slate-600 dark:text-slate-300">
+                    {calculateOrderingScore() === orderingExercises.length
+                      ? '🎉 Xuất sắc! Bạn đã trả lời chính xác tất cả các câu.'
+                      : calculateOrderingScore() >= Math.ceil(orderingExercises.length * 0.7)
+                      ? '👏 Rất tốt! Bạn đã nắm vững hầu hết cấu trúc câu.'
+                      : '💪 Hãy tiếp tục cố gắng! Bạn có thể làm lại các câu chưa đúng để ghi nhớ tốt hơn.'}
+                  </p>
+
+                  <div className="flex items-center justify-center gap-3 max-w-sm mx-auto mb-6">
+                    <div className="flex-1 py-2 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{calculateOrderingScore()} câu đúng</span>
+                    </div>
+                    {orderingExercises.length - calculateOrderingScore() > 0 && (
+                      <div className="flex-1 py-2 px-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/40 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5">
+                        <XCircle className="w-4 h-4" />
+                        <span>{orderingExercises.length - calculateOrderingScore()} câu cần ôn lại</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex w-full gap-3 flex-col sm:flex-row justify-center flex-wrap">
+                    {calculateOrderingScore() < orderingExercises.length && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const wrongExercises = orderingExercises.filter((ex, i) => !isOrderingExerciseCorrect(ex, i));
+                          setOrderingExercises(wrongExercises);
+                          setOrderingAnswers({});
+                          setInsertWordAnswers({});
+                          setOrderingChecked({});
+                          setExpandedOrderingAnalyses({});
+                          setOrderingIndex(0);
+                          setShowOrderingSummary(false);
+                        }}
+                        className="bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white py-3 px-5 rounded-2xl font-bold text-sm transition-all flex justify-center items-center gap-2 shadow-sm cursor-pointer"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                        <span>Làm lại {orderingExercises.length - calculateOrderingScore()} câu sai</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOrderingAnswers({});
+                        setInsertWordAnswers({});
+                        setOrderingChecked({});
+                        setExpandedOrderingAnalyses({});
+                        setOrderingIndex(0);
+                        setShowOrderingSummary(false);
+                      }}
+                      className="bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 active:scale-98 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 py-3 px-5 rounded-2xl font-bold text-sm transition-all flex justify-center items-center gap-2 shadow-xs cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span>Làm lại toàn bộ</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => generatePractice('ordering', false, true)}
+                      disabled={isGenerating}
+                      className="bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-900/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800/60 py-3 px-5 rounded-2xl font-bold text-sm transition-all flex justify-center items-center gap-2 shadow-xs cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${isGenerating ? 'animate-spin' : ''}`} />
+                      <span>Tạo bộ câu mới</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowOrderingSummary(false)}
+                      className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 py-3 px-5 rounded-2xl font-bold text-sm transition-all cursor-pointer"
+                    >
+                      <span>Xem lại các câu hỏi</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Review All Sentences */}
+                <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col gap-4">
+                  <h4 className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                    <BarChart3 className="w-5 h-5 text-blue-500" />
+                    <span>Chi tiết {orderingExercises.length} câu sắp xếp</span>
+                  </h4>
+
+                  <div className="flex flex-col gap-3">
+                    {orderingExercises.map((ex, qIdx) => {
+                      const isCorrect = isOrderingExerciseCorrect(ex, qIdx);
+                      const userFormed = ex.type === 'insert_word'
+                        ? (insertWordAnswers[qIdx] ? `Đáp án 【${insertWordAnswers[qIdx]}】` : '(Chưa chọn)')
+                        : ((orderingAnswers[qIdx] || []).map(u => u.text).join('') || '(Chưa sắp xếp)');
+
+                      return (
+                        <div
+                          key={qIdx}
+                          className={`p-4 rounded-2xl border transition-all flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                            isCorrect
+                              ? 'bg-emerald-50/40 border-emerald-200 dark:bg-emerald-950/20 dark:border-emerald-900/40'
+                              : 'bg-rose-50/40 border-rose-200 dark:bg-rose-950/20 dark:border-rose-900/40'
+                          }`}
+                        >
+                          <div className="flex items-start gap-3">
+                            <span className="w-7 h-7 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold text-xs flex items-center justify-center text-slate-600 dark:text-slate-300 shrink-0 mt-0.5">
+                              {qIdx + 1}
+                            </span>
+                            <div className="flex flex-col gap-1.5">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xl md:text-2xl font-bold text-slate-900 dark:text-slate-100" style={{ fontFamily: '"DFKAI-SB", "KaiTi", serif' }}>
+                                  {ex.correctSentence}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => speakMandarin(ex.correctSentence, 0.9)}
+                                  className="p-1 rounded-lg text-blue-600 hover:bg-blue-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                  title="Phát âm câu"
+                                >
+                                  <Volume2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                              {ex.pinyin && (
+                                <span className="text-xs font-mono text-blue-600 dark:text-blue-400">
+                                  {ex.pinyin}
+                                </span>
+                              )}
+                              <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                                Nghĩa: {ex.translation}
+                              </span>
+                              {!isCorrect && (
+                                <div className="text-xs pt-1 flex items-center gap-2 flex-wrap">
+                                  <span className="text-slate-400">Câu của bạn:</span>
+                                  <span className="text-base font-bold text-rose-700 dark:text-rose-300" style={{ fontFamily: '"DFKAI-SB", "KaiTi", serif' }}>
+                                    {userFormed}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 self-end md:self-center shrink-0">
+                            {isCorrect ? (
+                              <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                <span>Đúng</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
+                                <XCircle className="w-3.5 h-3.5 text-rose-600" />
+                                <span>Cần ôn lại</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             ) : (
-              <>
-                <div className="flex items-center justify-between bg-white dark:bg-slate-900 p-4 rounded-2xl shadow-xs border border-slate-200 dark:border-slate-800 flex-wrap gap-4">
-                  <div className="flex items-center gap-3">
-                    <h3 className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                      <Sparkles className="w-5 h-5 text-amber-500" />
-                      <span>Sắp xếp các từ thành câu hoàn chỉnh</span>
-                    </h3>
-                    <button 
-                      onClick={() => setShowPinyin(!showPinyin)} 
-                      className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                        showPinyin 
-                          ? 'bg-blue-50 text-blue-600 border-blue-200 dark:bg-blue-950/40 dark:text-blue-400 dark:border-blue-800' 
-                          : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
-                      }`}
-                      title={showPinyin ? "Ẩn Pinyin" : "Hiện Pinyin"}
-                    >
-                      {showPinyin ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                      <span>{showPinyin ? "Đang hiện Pinyin" : "Hiện Pinyin"}</span>
-                    </button>
-                  </div>
-                  <button
-                    onClick={() => generatePractice('ordering', false, true)}
-                    disabled={isGenerating}
-                    className="bg-blue-600 hover:bg-blue-700 active:scale-95 text-white px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shadow-xs disabled:opacity-50 cursor-pointer"
-                  >
-                    {isGenerating ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-                    {isGenerating ? 'Đang tạo...' : 'Tạo bài tập mới (AI)'}
-                  </button>
-                </div>
-                
-                {orderingExercises.map((ex, i) => {
-                  const userAnswer = orderingAnswers[i] || [];
-                  const normalize = (str: string) => (str || '').replace(/[\s.,!?。，！？、]/g, '');
-                  const isCorrect = ex.type === 'insert_word' 
-                    ? insertWordAnswers[i] === ex.correctOption
-                    : normalize(userAnswer.map(u => u.text).join('')) === normalize(ex.correctSentence);
+              /* Single Question Step-by-Step View (matching Listening) */
+              (() => {
+                const safeIdx = Math.min(orderingIndex, Math.max(0, orderingExercises.length - 1));
+                const ex = orderingExercises[safeIdx];
+                if (!ex) return null;
+                const userAnswer = orderingAnswers[safeIdx] || [];
+                const isQChecked = Boolean(orderingChecked[safeIdx]);
+                const isCorrect = isOrderingExerciseCorrect(ex, safeIdx);
+                const answeredCount = Object.values(orderingChecked).filter(Boolean).length;
+                const correctSoFar = orderingExercises.reduce(
+                  (acc, item, idx) => (orderingChecked[idx] && isOrderingExerciseCorrect(item, idx) ? acc + 1 : acc),
+                  0
+                );
 
-                  const userFormedSentence = userAnswer.map(u => u.text).join('');
+                return (
+                  <div className="flex flex-col gap-2 w-full animate-in fade-in duration-300">
+                    {/* Top Question Navigation Bar */}
+                    <div className="bg-white dark:bg-slate-900 py-1.5 px-3 rounded-xl shadow-2xs border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-1.5">
+                      {/* Question Pills */}
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {orderingExercises.map((item, pIdx) => {
+                          const isPillChecked = Boolean(orderingChecked[pIdx]);
+                          const isPillCorrect = isOrderingExerciseCorrect(item, pIdx);
+                          const isCurrent = pIdx === safeIdx;
 
-                  return (
-                    <motion.div 
-                      initial={{ opacity: 0, y: 10 }}
+                          let pillClasses = "w-6 h-6 sm:w-7 sm:h-7 rounded-lg text-xs font-bold transition-all flex items-center justify-center cursor-pointer ";
+                          if (isCurrent) {
+                            pillClasses += "bg-blue-600 text-white ring-2 ring-blue-400 shadow-2xs scale-105";
+                          } else if (isPillChecked) {
+                            pillClasses += isPillCorrect
+                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700"
+                              : "bg-rose-100 text-rose-800 dark:bg-rose-950/50 dark:text-rose-300 border border-rose-300 dark:border-rose-700";
+                          } else {
+                            pillClasses += "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 hover:border-slate-300";
+                          }
+
+                          return (
+                            <button
+                              key={pIdx}
+                              type="button"
+                              onClick={() => setOrderingIndex(pIdx)}
+                              className={pillClasses}
+                              title={`Chuyển đến câu ${pIdx + 1}`}
+                            >
+                              {pIdx + 1}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Controls on the right */}
+                      <div className="flex items-center gap-1.5 ml-auto">
+                        {answeredCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowOrderingSummary(true)}
+                            className="px-2 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-900/40 text-[11px] font-bold hover:bg-amber-100 transition-colors flex items-center gap-1 cursor-pointer"
+                            title="Xem bảng tổng kết kết quả"
+                          >
+                            <Trophy className="w-3 h-3" />
+                            <span>({correctSoFar}/{answeredCount})</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => setShowPinyin(!showPinyin)}
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition-all cursor-pointer ${
+                            showPinyin
+                              ? 'bg-blue-50 text-blue-600 border-blue-200 dark:bg-blue-950/40 dark:text-blue-400 dark:border-blue-800'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700 hover:text-slate-800'
+                          }`}
+                          title={showPinyin ? "Ẩn Pinyin" : "Hiện Pinyin"}
+                        >
+                          {showPinyin ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                          <span className="hidden sm:inline">Pinyin</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => generatePractice('ordering', false, true)}
+                          disabled={isGenerating}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50 cursor-pointer"
+                          title="Tạo bộ câu mới (AI)"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isGenerating ? 'animate-spin' : ''}`} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Main Single Ordering Card */}
+                    <motion.div
+                      key={safeIdx}
+                      initial={{ opacity: 0, y: 6 }}
                       animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: i * 0.05 }}
-                      key={i} 
-                      className={`relative overflow-hidden bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-sm border transition-all ${
-                        orderingChecked 
-                          ? (isCorrect 
-                              ? "border-2 border-emerald-500/80 dark:border-emerald-500/80 ring-4 ring-emerald-500/10" 
-                              : "border-2 border-rose-500/80 dark:border-rose-500/80 ring-4 ring-rose-500/10") 
-                          : "border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
+                      className={`relative overflow-hidden bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-4 shadow-sm border transition-all ${
+                        isQChecked
+                          ? isCorrect
+                            ? "border-2 border-emerald-500/80 dark:border-emerald-500/80 ring-2 ring-emerald-500/10"
+                            : "border-2 border-rose-500/80 dark:border-rose-500/80 ring-2 ring-rose-500/10"
+                          : "border-slate-200 dark:border-slate-800"
                       }`}
                     >
                       {/* Header with question number and status */}
-                      <div className="flex justify-between items-center mb-5 pb-3 border-b border-slate-100 dark:border-slate-800">
+                      <div className="flex justify-between items-center mb-2.5 pb-1.5 border-b border-slate-100 dark:border-slate-800">
                         <div className="flex items-center gap-3 flex-wrap">
-                          <span className="text-xs uppercase tracking-wider font-bold text-slate-400 dark:text-slate-500">
-                            Câu {i + 1} / {orderingExercises.length}
+                          <span className="text-xs uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400">
+                            Câu {safeIdx + 1} / {orderingExercises.length}
                           </span>
 
-                          {orderingChecked && (
+                          {isQChecked && (
                             <AnimatePresence>
                               <motion.span
                                 initial={{ scale: 0.8, opacity: 0 }}
                                 animate={{ scale: 1, opacity: 1 }}
-                                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold shadow-xs ${
-                                  isCorrect 
-                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700/60' 
+                                className={`inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-xs font-bold shadow-xs ${
+                                  isCorrect
+                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700/60'
                                     : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-300 dark:border-rose-700/60'
                                 }`}
                               >
                                 {isCorrect ? (
                                   <>
-                                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                                     <span>Chính xác</span>
                                   </>
                                 ) : (
                                   <>
-                                    <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                                    <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
                                     <span>Chưa chính xác</span>
                                   </>
                                 )}
@@ -1997,16 +2297,17 @@ export default function Practice({
                             </AnimatePresence>
                           )}
                         </div>
-                        
+
                         <div className="flex items-center gap-1.5">
-                          {!orderingChecked && (
-                            <button 
-                              onClick={() => handleChangeExercise(i, ex, 'ordering')} 
-                              disabled={changingIndex === i} 
-                              className="p-1.5 rounded-xl text-slate-400 hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50 flex items-center gap-1 text-xs font-medium" 
+                          {!isQChecked && (
+                            <button
+                              type="button"
+                              onClick={() => handleChangeExercise(safeIdx, ex, 'ordering')}
+                              disabled={changingIndex === safeIdx}
+                              className="p-1.5 rounded-xl text-slate-400 hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50 flex items-center gap-1 text-xs font-medium cursor-pointer"
                               title="Đổi câu khác"
                             >
-                              {changingIndex === i ? <Loader2 className="w-4 h-4 animate-spin text-amber-500" /> : <RefreshCw className="w-4 h-4" />}
+                              {changingIndex === safeIdx ? <Loader2 className="w-4 h-4 animate-spin text-amber-500" /> : <RefreshCw className="w-4 h-4" />}
                               <span className="hidden sm:inline">Đổi câu</span>
                             </button>
                           )}
@@ -2018,7 +2319,7 @@ export default function Practice({
                           {ex.pinyin}
                         </div>
                       )}
-                      
+
                       {ex.type === 'insert_word' ? (
                         <div className="flex flex-col gap-5 mb-5">
                           <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40">
@@ -2027,18 +2328,18 @@ export default function Practice({
                               {ex.targetWord}
                             </span>
                           </div>
-                          
+
                           <div className="text-2xl font-medium leading-[2.5] text-slate-800 dark:text-slate-100" style={{ fontFamily: '"DFKAI-SB", "KaiTi", serif' }}>
                             {(ex.sentenceWithGaps || '').split(/(【[A-D]】)/g).map((part, partIdx) => {
                               const match = part.match(/【([A-D])】/);
                               if (match) {
                                 const option = match[1];
-                                const isSelected = insertWordAnswers[i] === option;
+                                const isSelected = insertWordAnswers[safeIdx] === option;
                                 const isOptionCorrect = option === ex.correctOption;
 
                                 let btnStyle = "bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 hover:bg-emerald-50 hover:text-emerald-700 hover:border-[#32CD32]";
 
-                                if (!orderingChecked) {
+                                if (!isQChecked) {
                                   if (isSelected) {
                                     btnStyle = "bg-emerald-600 text-white border-emerald-700 shadow-md scale-110";
                                   }
@@ -2055,12 +2356,13 @@ export default function Practice({
                                 return (
                                   <button
                                     key={partIdx}
+                                    type="button"
                                     onClick={() => {
-                                      if (!orderingChecked) {
-                                        setInsertWordAnswers(prev => ({ ...prev, [i]: option }));
+                                      if (!isQChecked) {
+                                        setInsertWordAnswers(prev => ({ ...prev, [safeIdx]: option }));
                                       }
                                     }}
-                                    disabled={orderingChecked}
+                                    disabled={isQChecked}
                                     className={`mx-2 inline-flex items-center justify-center w-10 h-10 rounded-full border-2 text-base font-bold transition-all cursor-pointer ${btnStyle}`}
                                   >
                                     {option}
@@ -2074,34 +2376,34 @@ export default function Practice({
                       ) : (
                         <>
                           {/* Answer Drop Zone */}
-                          <div className={`min-h-[70px] p-3.5 rounded-2xl border-2 flex flex-wrap gap-2.5 mb-5 items-center transition-all ${
-                            !orderingChecked 
+                          <div className={`${isQChecked ? 'min-h-0 p-2.5 mb-2.5' : 'min-h-[54px] p-2.5 sm:p-3 mb-3'} rounded-2xl border-2 flex flex-wrap gap-2 items-center transition-all ${
+                            !isQChecked
                               ? (userAnswer.length === 0 ? 'bg-slate-50 dark:bg-slate-800/40 border-dashed border-slate-300 dark:border-slate-700' : 'bg-slate-50/80 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700')
-                              : (isCorrect 
-                                  ? 'bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-300 dark:border-emerald-800/60' 
+                              : (isCorrect
+                                  ? 'bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-300 dark:border-emerald-800/60'
                                   : 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800/60')
                           }`}>
                             {userAnswer.length === 0 && (
-                              <span className="text-slate-400 dark:text-slate-500 text-sm ml-2 font-medium select-none">
-                                {orderingChecked ? '(Bạn chưa sắp xếp câu này)' : 'Bấm vào các từ bên dưới để ghép câu theo thứ tự đúng...'}
+                              <span className="text-slate-400 dark:text-slate-500 text-xs sm:text-sm ml-1.5 font-medium select-none">
+                                {isQChecked ? '(Bạn chưa sắp xếp câu này)' : 'Bấm vào các từ bên dưới để ghép câu theo thứ tự đúng...'}
                               </span>
                             )}
                             {userAnswer.length > 0 && (
-                              <Reorder.Group 
-                                axis="x" 
-                                values={userAnswer} 
+                              <Reorder.Group
+                                axis="x"
+                                values={userAnswer}
                                 onReorder={(newOrder) => {
-                                  if (!orderingChecked) {
-                                    setOrderingAnswers(prev => ({ ...prev, [i]: newOrder }));
+                                  if (!isQChecked) {
+                                    setOrderingAnswers(prev => ({ ...prev, [safeIdx]: newOrder }));
                                   }
                                 }}
-                                className="flex flex-wrap gap-2.5 w-full items-center"
+                                className="flex flex-wrap gap-2 w-full items-center"
                               >
                                 {userAnswer.map((item) => (
                                   <Reorder.Item
                                     key={item.id}
                                     value={item}
-                                    dragListener={!orderingChecked}
+                                    dragListener={!isQChecked}
                                     className="relative"
                                     onPointerDown={(e) => {
                                       e.currentTarget.dataset.startX = e.clientX.toString();
@@ -2112,20 +2414,20 @@ export default function Practice({
                                       const startX = parseFloat(e.currentTarget.dataset.startX || '0');
                                       const startY = parseFloat(e.currentTarget.dataset.startY || '0');
                                       const distance = Math.hypot(e.clientX - startX, e.clientY - startY);
-                                      if (distance < 5 && !orderingChecked) {
-                                        setOrderingAnswers(prev => ({ ...prev, [i]: (prev[i] || []).filter(u => u.id !== item.id) }));
+                                      if (distance < 5 && !isQChecked) {
+                                        setOrderingAnswers(prev => ({ ...prev, [safeIdx]: (prev[safeIdx] || []).filter(u => u.id !== item.id) }));
                                       }
                                     }}
                                   >
                                     <div
-                                      className={`px-4 py-2 rounded-xl shadow-xs border-2 transition-all font-bold select-none ${
-                                        !orderingChecked 
-                                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border-[#32CD32] dark:border-[#32CD32] hover:bg-emerald-50/50 dark:hover:bg-slate-700/60 hover:border-[#28a728] cursor-grab active:cursor-grabbing' 
-                                          : (isCorrect 
-                                              ? 'bg-emerald-50 dark:bg-emerald-900/40 text-slate-900 dark:text-slate-100 border-emerald-500 dark:border-emerald-500 pointer-events-none' 
+                                      className={`px-3 py-1.5 rounded-xl shadow-xs border-2 transition-all font-bold select-none ${
+                                        !isQChecked
+                                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border-[#32CD32] dark:border-[#32CD32] hover:bg-emerald-50/50 dark:hover:bg-slate-700/60 hover:border-[#28a728] cursor-grab active:cursor-grabbing'
+                                          : (isCorrect
+                                              ? 'bg-emerald-50 dark:bg-emerald-900/40 text-slate-900 dark:text-slate-100 border-emerald-500 dark:border-emerald-500 pointer-events-none'
                                               : 'bg-rose-50 dark:bg-rose-900/40 text-slate-900 dark:text-slate-100 border-rose-400 dark:border-rose-600 pointer-events-none')
                                       }`}
-                                      style={{ fontFamily: '"DFKAI-SB", "KaiTi", serif', fontSize: '19px' }}
+                                      style={{ fontFamily: '"DFKAI-SB", "KaiTi", serif', fontSize: '18px' }}
                                     >
                                       {item.text}
                                     </div>
@@ -2136,38 +2438,39 @@ export default function Practice({
                           </div>
 
                           {/* Word Bank (Only active before check) */}
-                          {!orderingChecked && (
-                            <div className="flex flex-wrap gap-2 pt-1">
+                          {!isQChecked && (
+                            <div className="flex flex-wrap gap-2 pt-0.5">
                               {(ex.shuffledWords || []).map((wordRaw, wordIdx) => {
                                 const word = typeof wordRaw === 'string' ? wordRaw : (wordRaw as any).text;
                                 const usedCount = userAnswer.filter(w => w.text === word).length;
-                                  
+
                                 const shuffledIndexForThisWord = (ex.shuffledWords || []).slice(0, wordIdx).filter(w => {
-                                    const wText = typeof w === 'string' ? w : (w as any).text;
-                                    return wText === word;
+                                  const wText = typeof w === 'string' ? w : (w as any).text;
+                                  return wText === word;
                                 }).length;
                                 const isUsed = shuffledIndexForThisWord < usedCount;
 
                                 return (
                                   <button
-                                    key={`bank-${i}-${wordIdx}`}
+                                    key={`bank-${safeIdx}-${wordIdx}`}
+                                    type="button"
                                     onPointerDown={() => {
-                                      if (!orderingChecked && !isUsed) {
+                                      if (!isQChecked && !isUsed) {
                                         speakMandarin(word, 0.9, undefined, undefined, undefined, true);
                                       }
                                     }}
                                     onClick={() => {
-                                      if (!orderingChecked && !isUsed) {
-                                        setOrderingAnswers(prev => ({ ...prev, [i]: [...(prev[i] || []), { id: Math.random().toString(36).substr(2, 9), text: word }] }));
+                                      if (!isQChecked && !isUsed) {
+                                        setOrderingAnswers(prev => ({ ...prev, [safeIdx]: [...(prev[safeIdx] || []), { id: Math.random().toString(36).substr(2, 9), text: word }] }));
                                       }
                                     }}
-                                    disabled={isUsed || orderingChecked}
-                                    className={`px-4 py-2 rounded-xl border-2 transition-all cursor-pointer font-bold ${
-                                      isUsed 
-                                        ? 'bg-slate-100 text-slate-300 border-slate-100 dark:bg-slate-800/40 dark:text-slate-600 dark:border-slate-800/40 cursor-not-allowed shadow-none scale-95 opacity-50' 
+                                    disabled={isUsed || isQChecked}
+                                    className={`px-3 py-1.5 rounded-xl border-2 transition-all cursor-pointer font-bold ${
+                                      isUsed
+                                        ? 'bg-slate-100 text-slate-300 border-slate-100 dark:bg-slate-800/40 dark:text-slate-600 dark:border-slate-800/40 cursor-not-allowed shadow-none scale-95 opacity-50'
                                         : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-[#32CD32] hover:bg-emerald-50/40 dark:hover:border-[#32CD32] shadow-xs active:scale-95'
                                     }`}
-                                    style={{ fontFamily: '"DFKAI-SB", "KaiTi", serif', fontSize: '19px' }}
+                                    style={{ fontFamily: '"DFKAI-SB", "KaiTi", serif', fontSize: '18px' }}
                                   >
                                     {word}
                                   </button>
@@ -2178,44 +2481,47 @@ export default function Practice({
                         </>
                       )}
 
+                      {/* Check current question button */}
+                      {!isQChecked && (
+                        <div className="mt-3 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => handleCheckOrderingQuestion(safeIdx)}
+                            className="w-full sm:w-auto px-4 py-2 rounded-xl font-bold text-xs sm:text-sm bg-blue-600 hover:bg-blue-700 text-white transition-all shadow-xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Kiểm tra đáp án</span>
+                          </button>
+                        </div>
+                      )}
+
                       {/* Detailed Solution Box when checked */}
-                      {orderingChecked && (
-                        <motion.div 
+                      {isQChecked && (
+                        <motion.div
+                          ref={orderingResultRef}
                           initial={{ opacity: 0, height: 0 }}
                           animate={{ opacity: 1, height: 'auto' }}
-                          className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col gap-3"
+                          className="mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800 flex flex-col gap-2"
                         >
-                          {/* If incorrect, show user sentence vs correct sentence comparison */}
-                          {!isCorrect && (
-                            <div className="p-3.5 bg-rose-50/60 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/40 rounded-2xl flex flex-col gap-1 text-sm">
-                              <span className="text-xs font-bold text-rose-700 dark:text-rose-400 uppercase tracking-wider">Câu của bạn:</span>
-                              <div className="text-base text-rose-900 dark:text-rose-200 font-medium" style={{ fontFamily: '"DFKAI-SB", "KaiTi", serif' }}>
-                                {ex.type === 'insert_word' 
-                                  ? (insertWordAnswers[i] ? `Bạn chọn đáp án 【${insertWordAnswers[i]}】` : '(Bạn chưa chọn đáp án)')
-                                  : (userFormedSentence || '(Chưa sắp xếp)')}
-                              </div>
-                            </div>
-                          )}
-
                           {/* Correct Sentence Card */}
-                          <div className="p-4 bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/40 rounded-2xl flex flex-col gap-2">
+                          <div className="p-3 bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/40 rounded-2xl flex flex-col gap-1.5">
                             <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
-                                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                              <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                                 <span>Đáp án chuẩn:</span>
                               </span>
                               <button
                                 type="button"
                                 onClick={() => speakMandarin(ex.correctSentence, 0.9)}
-                                className="p-1.5 rounded-lg text-emerald-700 dark:text-emerald-300 bg-emerald-100/80 dark:bg-emerald-900/40 hover:bg-emerald-200 transition-colors flex items-center justify-center cursor-pointer"
+                                className="p-1 rounded-lg text-emerald-700 dark:text-emerald-300 bg-emerald-100/80 dark:bg-emerald-900/40 hover:bg-emerald-200 transition-colors flex items-center justify-center cursor-pointer"
                                 title="Phát âm câu"
                               >
                                 <Volume2 className="w-4 h-4" />
                               </button>
                             </div>
 
-                            <div 
-                              className="text-xl md:text-2xl font-bold text-emerald-950 dark:text-emerald-100 tracking-wide leading-relaxed" 
+                            <div
+                              className="text-lg sm:text-xl font-bold text-emerald-950 dark:text-emerald-100 tracking-wide leading-snug"
                               style={{ fontFamily: '"DFKAI-SB", "KaiTi", serif' }}
                             >
                               {ex.correctSentence}
@@ -2227,27 +2533,27 @@ export default function Practice({
                               </div>
                             )}
 
-                            <div className="text-sm font-medium text-slate-700 dark:text-slate-300 pt-1 border-t border-emerald-200/50 dark:border-emerald-900/40">
+                            <div className="text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300 pt-1 border-t border-emerald-200/50 dark:border-emerald-900/40">
                               <span className="text-slate-500 dark:text-slate-400 mr-1.5">Nghĩa:</span>
                               {ex.translation}
                             </div>
                             {ex.structureExplanation && (
-                              <div className="pt-2 mt-2 border-t border-emerald-200/50 dark:border-emerald-900/40">
+                              <div className="pt-1.5 mt-0.5 border-t border-emerald-200/50 dark:border-emerald-900/40">
                                 <button
                                   type="button"
-                                  onClick={() => setExpandedOrderingAnalyses(prev => ({ ...prev, [i]: !prev[i] }))}
+                                  onClick={() => setExpandedOrderingAnalyses(prev => ({ ...prev, [safeIdx]: !prev[safeIdx] }))}
                                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-100/70 hover:bg-emerald-200/80 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 transition-colors cursor-pointer"
                                 >
                                   <BookOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                                   <span>Phân tích cấu trúc & ngữ pháp</span>
-                                  {expandedOrderingAnalyses[i] ? (
+                                  {expandedOrderingAnalyses[safeIdx] ? (
                                     <span className="flex items-center gap-0.5 text-[11px] opacity-80">(Ẩn <ChevronUp className="w-3 h-3" />)</span>
                                   ) : (
                                     <span className="flex items-center gap-0.5 text-[11px] opacity-80">(Hiện <ChevronDown className="w-3 h-3" />)</span>
                                   )}
                                 </button>
                                 <AnimatePresence>
-                                  {expandedOrderingAnalyses[i] && (
+                                  {expandedOrderingAnalyses[safeIdx] && (
                                     <motion.div
                                       initial={{ opacity: 0, height: 0 }}
                                       animate={{ opacity: 1, height: 'auto' }}
@@ -2264,151 +2570,75 @@ export default function Practice({
                           </div>
                         </motion.div>
                       )}
-                    </motion.div>
-                  );
-                })}
 
-                <div className="flex flex-col mt-4 w-full">
-                  {!orderingChecked ? (
-                    <button
-                      onClick={() => {
-                        setOrderingChecked(true);
-                        const normalize = (str: string) => (str || '').replace(/[\s.,!?。，！？、]/g, '');
-                        const scoreMap: Record<string, { correct: number, total: number }> = {};
-                        
-                        orderingExercises.forEach((ex, i) => {
-                          const isCorrect = ex.type === 'insert_word' 
-                            ? insertWordAnswers[i] === ex.correctOption
-                            : normalize(orderingAnswers[i]?.map(u => u.text).join('')) === normalize(ex.correctSentence);
-                          
-                          let word = null;
-                          if (ex.targetWord) word = savedWords.find(w => w.text === ex.targetWord);
-                          if (!word) word = savedWords.find(w => ex.correctSentence && ex.correctSentence.includes(w.text));
-                          
-                          if (word) {
-                            if (!scoreMap[word.id]) scoreMap[word.id] = { correct: 0, total: 0 };
-                            scoreMap[word.id].total += 1;
-                            if (isCorrect) scoreMap[word.id].correct += 1;
-                          }
-                        });
-                        
-                        if (onUpdateWord) {
-                          Object.keys(scoreMap).forEach(wordId => {
-                            const stats = scoreMap[wordId];
-                            const newScore = Math.round((stats.correct / stats.total) * 10);
-                            const word = savedWords.find(w => w.id === wordId);
-                            const highestScore = Math.max(newScore, word?.lastPracticeScore || 0);
-                            onUpdateWord(wordId, { lastPracticeScore: highestScore });
-                          });
-                        }
+                      {/* Bottom Navigation Buttons (matching Listening) */}
+                      <div className="flex items-center justify-between pt-2.5 mt-2.5 border-t border-slate-100 dark:border-slate-800 flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={safeIdx === 0}
+                          onClick={() => {
+                            setOrderingIndex(Math.max(0, safeIdx - 1));
+                            practiceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                          <span>Câu trước</span>
+                        </button>
 
-                        // Requirement 2: Tự động cuộn xuống phần kết quả khi ấn kiểm tra
-                        setTimeout(() => {
-                          orderingResultRef.current?.scrollIntoView({
-                            behavior: 'smooth',
-                            block: 'center'
-                          });
-                        }, 80);
-                        setTimeout(() => {
-                          orderingResultRef.current?.scrollIntoView({
-                            behavior: 'smooth',
-                            block: 'center'
-                          });
-                        }, 250);
-                      }}
-                      className="w-full bg-blue-600 hover:bg-blue-700 active:scale-98 text-white py-4 rounded-2xl font-bold text-lg transition-all shadow-lg shadow-blue-600/20 cursor-pointer flex items-center justify-center gap-2"
-                    >
-                      <CheckCircle2 className="w-5 h-5" />
-                      <span>Kiểm tra đáp án</span>
-                    </button>
-                  ) : (
-                    <div ref={orderingResultRef} className="flex flex-col items-center w-full">
-                      {/* Summary Scoreboard */}
-                      <div className="bg-gradient-to-br from-blue-50 via-white to-blue-50/50 dark:from-slate-800 dark:via-slate-900 dark:to-slate-800 rounded-3xl p-6 md:p-8 w-full text-center mb-6 border border-blue-100 dark:border-slate-700 shadow-xl">
-                        <div className="inline-flex p-3 rounded-2xl bg-blue-100/70 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 mb-3">
-                          <Award className="w-8 h-8" />
-                        </div>
-                        <h4 className="text-lg font-bold text-slate-800 dark:text-slate-100 mb-1">Kết quả bài luyện tập</h4>
-                        <div className="text-5xl font-black text-blue-600 dark:text-blue-400 my-3">
-                          {calculateOrderingScore()} <span className="text-2xl text-slate-400 font-semibold">/ {orderingExercises.length}</span>
-                        </div>
-                        
-                        {/* Motivational message based on score */}
-                        <p className="text-sm font-medium mb-4 text-slate-600 dark:text-slate-300">
-                          {calculateOrderingScore() === orderingExercises.length 
-                            ? '🎉 Xuất sắc! Bạn đã trả lời chính xác tất cả các câu.'
-                            : calculateOrderingScore() >= Math.ceil(orderingExercises.length * 0.7)
-                            ? '👏 Rất tốt! Bạn đã nắm vững hầu hết cấu trúc câu.'
-                            : '💪 Hãy tiếp tục cố gắng! Bạn có thể làm lại các câu chưa đúng để ghi nhớ tốt hơn.'}
-                        </p>
-
-                        {/* Breakdown pills */}
-                        <div className="flex items-center justify-center gap-3 max-w-sm mx-auto">
-                          <div className="flex-1 py-2 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5">
-                            <CheckCircle2 className="w-4 h-4" />
-                            <span>{calculateOrderingScore()} câu đúng</span>
-                          </div>
-                          {orderingExercises.length - calculateOrderingScore() > 0 && (
-                            <div className="flex-1 py-2 px-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/40 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5">
-                              <XCircle className="w-4 h-4" />
-                              <span>{orderingExercises.length - calculateOrderingScore()} câu cần ôn lại</span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      
-                      {/* Action buttons */}
-                      <div className="flex w-full gap-3 flex-col sm:flex-row">
-                        {calculateOrderingScore() < orderingExercises.length && (
+                        {isQChecked && !isCorrect && (
                           <button
                             type="button"
                             onClick={() => {
-                              const normalize = (str: string) => (str || '').replace(/[\s.,!?。，！？、]/g, '');
-                              const wrongExercises = orderingExercises.filter((ex, i) => {
-                                if (ex.type === 'insert_word') {
-                                  return insertWordAnswers[i] !== ex.correctOption;
-                                }
-                                return normalize(orderingAnswers[i]?.map(u => u.text).join('')) !== normalize(ex.correctSentence);
+                              setOrderingChecked(prev => {
+                                const next = { ...prev };
+                                delete next[safeIdx];
+                                return next;
                               });
-                              setOrderingExercises(wrongExercises);
-                              setOrderingAnswers({});
-                              setInsertWordAnswers({});
-                              setOrderingChecked(false);
+                              setOrderingAnswers(prev => ({ ...prev, [safeIdx]: [] }));
+                              setInsertWordAnswers(prev => {
+                                const next = { ...prev };
+                                delete next[safeIdx];
+                                return next;
+                              });
                             }}
-                            className="flex-1 bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white py-3.5 rounded-2xl font-bold text-sm transition-all flex justify-center items-center gap-2 shadow-sm cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-xl border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100 text-xs font-bold transition-all flex items-center gap-1 cursor-pointer shadow-2xs active:scale-95"
+                            title="Làm lại câu này"
                           >
-                            <RotateCcw className="w-4 h-4" />
-                            <span>Làm lại {orderingExercises.length - calculateOrderingScore()} câu sai</span>
+                            <RotateCcw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                            <span>Làm lại</span>
                           </button>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOrderingAnswers({});
-                            setInsertWordAnswers({});
-                            setOrderingChecked(false);
-                          }}
-                          className="flex-1 bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 active:scale-98 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 py-3.5 rounded-2xl font-bold text-sm transition-all flex justify-center items-center gap-2 shadow-xs cursor-pointer"
-                        >
-                          <RotateCcw className="w-4 h-4" />
-                          <span>Làm lại toàn bộ</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => generatePractice('ordering', false, true)}
-                          disabled={isGenerating}
-                          className="flex-1 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-900/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800/60 py-3.5 rounded-2xl font-bold text-sm transition-all flex justify-center items-center gap-2 shadow-xs cursor-pointer disabled:opacity-50"
-                        >
-                          <RefreshCw className={`w-4 h-4 ${isGenerating ? 'animate-spin' : ''}`} />
-                          <span>Tạo bộ câu mới</span>
-                        </button>
+                        {safeIdx < orderingExercises.length - 1 ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOrderingIndex(safeIdx + 1);
+                              practiceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="bg-blue-600 hover:bg-blue-700 active:scale-95 text-white px-4 py-1.5 rounded-xl font-bold text-xs transition-all flex items-center gap-1 shadow-xs cursor-pointer ml-auto sm:ml-0"
+                            title="Chuyển câu tiếp theo"
+                          >
+                            <span>Câu tiếp theo</span>
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setShowOrderingSummary(true)}
+                            className="bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white px-4 py-1.5 rounded-xl font-bold text-xs transition-all flex items-center gap-1 shadow-xs cursor-pointer ml-auto sm:ml-0"
+                            title="Xem bảng kết quả tổng kết"
+                          >
+                            <Trophy className="w-3.5 h-3.5" />
+                            <span>Xem kết quả</span>
+                          </button>
+                        )}
                       </div>
-                    </div>
-                  )}
-                </div>
-              </>
+                    </motion.div>
+                  </div>
+                );
+              })()
             )}
           </div>
         )}

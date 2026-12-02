@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
-import { X, ExternalLink, Video, Search, RefreshCw, Volume2, RotateCcw, RotateCw, SkipBack, SkipForward, Play, Pause, Repeat, Eye, EyeOff, Gauge } from "lucide-react";
+import { X, ExternalLink, Video, Search, RefreshCw, Volume2, RotateCcw, RotateCw, SkipBack, SkipForward, Play, Pause, Repeat, Eye, EyeOff, Gauge, Languages, Loader2 } from "lucide-react";
 import { pinyin as getPinyinPro } from "pinyin-pro";
 import { speakMandarin } from "../utils/speech";
 
@@ -146,6 +146,11 @@ export default function YouglishModal({
   const [touchedWordIndex, setTouchedWordIndex] = useState<number | null>(null);
   const [widgetCaption, setWidgetCaption] = useState<string>("");
   const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const [showSpeedMenu, setShowSpeedMenu] = useState<boolean>(false);
+  const [showTranslation, setShowTranslation] = useState<boolean>(false);
+  const [translationText, setTranslationText] = useState<string>("");
+  const [isTranslating, setIsTranslating] = useState<boolean>(false);
+  const [translationError, setTranslationError] = useState<string>("");
   
   // Real-time playback synchronization from YouTube Player API
   const [currentTime, setCurrentTime] = useState<number>(0);
@@ -153,10 +158,60 @@ export default function YouglishModal({
   const ygWidgetRef = useRef<any>(null);
   const fetchAbortRef = useRef<AbortController | null>(null);
   const retryTimerRef = useRef<number | null>(null);
+  const speedMenuRef = useRef<HTMLDivElement | null>(null);
+  const translationCacheRef = useRef<Record<string, string>>({});
+  const translationAbortRef = useRef<AbortController | null>(null);
   const lastAutoLoopAtRef = useRef<number>(0);
+  const lastLoopSeekAtRef = useRef<number>(0);
   const loadedVideoIdRef = useRef<string | null>(null);
   const startSeekPendingRef = useRef<boolean>(false);
+  const sentenceAutoStoppedRef = useRef<boolean>(false);
+  const allowContinuousPlayRef = useRef<boolean>(false);
+  const isLoopingRef = useRef<boolean>(false);
+  const playbackRateRef = useRef<number>(1);
   const activeClipBoundsRef = useRef<{ start: number; end: number }>({ start: 0, end: 4 });
+
+  useEffect(() => {
+    isLoopingRef.current = isLooping;
+  }, [isLooping]);
+
+  useEffect(() => {
+    playbackRateRef.current = playbackRate;
+  }, [playbackRate]);
+
+  /** Reset Pinyin, Vietnamese translation, and word highlight so each modal/clip defaults to Hanzi-only. */
+  const resetSubtitleAnnotations = () => {
+    setShowPinyin(false);
+    setShowTranslation(false);
+    setTranslationText("");
+    setTranslationError("");
+    setTouchedWordIndex(null);
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      setShowSpeedMenu(false);
+      resetSubtitleAnnotations();
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!showSpeedMenu) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (speedMenuRef.current && !speedMenuRef.current.contains(e.target as Node)) {
+        setShowSpeedMenu(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowSpeedMenu(false);
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [showSpeedMenu]);
 
   // Fetch YouGlish data when query or modal opens
   useEffect(() => {
@@ -215,6 +270,7 @@ export default function YouglishModal({
     setWidgetCaption("");
     setCurrentIndex(0);
     setIsPlaying(true);
+    resetSubtitleAnnotations();
 
     try {
       const resp = await fetch(`/api/youglish?query=${encodeURIComponent(clean)}`, {
@@ -474,9 +530,10 @@ export default function YouglishModal({
 
     const startSec = sentenceStartTime;
     const playerStartInt = Math.floor(startSec);
-    const endSecCeil = Math.max(playerStartInt + 2, Math.ceil(sentenceEndTime) + 1);
     lastAutoLoopAtRef.current = 0;
     startSeekPendingRef.current = true;
+    sentenceAutoStoppedRef.current = false;
+    allowContinuousPlayRef.current = false;
 
     // If player instance already exists and is active, reuse or switch video cleanly
     if (playerRef.current && typeof playerRef.current.seekTo === "function") {
@@ -493,7 +550,7 @@ export default function YouglishModal({
           loadedVideoIdRef.current = currentResult.vid;
         }
         if (typeof playerRef.current.setPlaybackRate === "function") {
-          playerRef.current.setPlaybackRate(playbackRate);
+          playerRef.current.setPlaybackRate(playbackRateRef.current);
         }
         setCurrentTime(startSec);
         setIsPlaying(true);
@@ -531,7 +588,6 @@ export default function YouglishModal({
           videoId: currentResult.vid,
           playerVars: {
             start: playerStartInt, // Integer required by YouTube playerVars; onReady seeks to exact float startSec
-            end: endSecCeil,
             autoplay: 1,
             rel: 0,
             modestbranding: 1,
@@ -549,8 +605,8 @@ export default function YouglishModal({
               const bounds = activeClipBoundsRef.current;
               event.target.seekTo(bounds.start, true);
               event.target.playVideo();
-              if (playbackRate !== 1 && typeof event.target.setPlaybackRate === "function") {
-                event.target.setPlaybackRate(playbackRate);
+              if (playbackRateRef.current !== 1 && typeof event.target.setPlaybackRate === "function") {
+                event.target.setPlaybackRate(playbackRateRef.current);
               }
               setCurrentTime(bounds.start);
               setIsPlaying(true);
@@ -562,7 +618,26 @@ export default function YouglishModal({
               if (event.data === 1) {
                 try {
                   const liveTime = event.target.getCurrentTime();
-                  if (
+                  if (isLoopingRef.current) {
+                    // When Loop is active, never enter continuous play; replay default sentence if outside or at end
+                    sentenceAutoStoppedRef.current = false;
+                    allowContinuousPlayRef.current = false;
+                    if (liveTime >= bounds.start - 0.6) {
+                      startSeekPendingRef.current = false;
+                    }
+                    const isOutsideOrAtEnd =
+                      liveTime < bounds.start - 0.5 || liveTime >= bounds.end - 0.25;
+                    if (isOutsideOrAtEnd && Date.now() - lastLoopSeekAtRef.current > 500) {
+                      startSeekPendingRef.current = false;
+                      lastLoopSeekAtRef.current = Date.now();
+                      event.target.seekTo(bounds.start, true);
+                      setCurrentTime(bounds.start);
+                    }
+                  } else if (sentenceAutoStoppedRef.current && !startSeekPendingRef.current) {
+                    // User pressed Play on the video iframe after sentence pause -> continue playing next segments
+                    sentenceAutoStoppedRef.current = false;
+                    allowContinuousPlayRef.current = true;
+                  } else if (
                     startSeekPendingRef.current &&
                     ((bounds.start > 0 && liveTime < bounds.start - 0.6) || liveTime > bounds.end + 0.3)
                   ) {
@@ -570,6 +645,9 @@ export default function YouglishModal({
                     event.target.seekTo(bounds.start, true);
                   } else if (liveTime >= bounds.start - 0.6) {
                     startSeekPendingRef.current = false;
+                    if (!allowContinuousPlayRef.current && liveTime >= bounds.end - 0.2) {
+                      allowContinuousPlayRef.current = true;
+                    }
                   }
                 } catch {}
                 setIsPlaying(true);
@@ -639,14 +717,21 @@ export default function YouglishModal({
 
             setCurrentTime(liveTime);
 
-            // Enforce end-of-sentence boundary so video stops (or loops) right after speaking this sentence
-            if (playerState === 1 && sentenceEndTime > 0 && liveTime >= sentenceEndTime) {
+            // Enforce end-of-sentence boundary once per sentence playback unless looping or continuing manually
+            if (
+              playerState === 1 &&
+              !allowContinuousPlayRef.current &&
+              !sentenceAutoStoppedRef.current &&
+              sentenceEndTime > 0 &&
+              liveTime >= sentenceEndTime
+            ) {
               const now = Date.now();
               if (now - lastAutoLoopAtRef.current > 700) {
                 lastAutoLoopAtRef.current = now;
                 if (isLooping) {
                   handleReplay();
                 } else {
+                  sentenceAutoStoppedRef.current = true;
                   playerRef.current.pauseVideo?.();
                   setIsPlaying(false);
                   setCurrentTime(sentenceEndTime);
@@ -675,10 +760,25 @@ export default function YouglishModal({
           liveTime = playerRef.current.getCurrentTime();
         }
       } catch {}
-      // If paused outside/after this sentence, restart cleanly from sentenceStartTime
-      if (liveTime < sentenceStartTime - 0.5 || liveTime >= sentenceEndTime - 0.15) {
-        handleReplay();
-        return;
+      // If Loop is enabled, keep repeating the default sentence instead of continuing into next paragraphs
+      if (isLoopingRef.current) {
+        sentenceAutoStoppedRef.current = false;
+        allowContinuousPlayRef.current = false;
+        if (liveTime < sentenceStartTime - 0.5 || liveTime >= sentenceEndTime - 0.25) {
+          handleReplay();
+          return;
+        }
+      } else {
+        // If paused strictly before this sentence starts, jump to sentence start;
+        // if paused at/after sentence end, unlock continuous playback so user hears the next segments!
+        if (liveTime < sentenceStartTime - 0.5) {
+          handleReplay();
+          return;
+        }
+        if (sentenceAutoStoppedRef.current || liveTime >= sentenceEndTime - 0.2) {
+          sentenceAutoStoppedRef.current = false;
+          allowContinuousPlayRef.current = true;
+        }
       }
       if (typeof playerRef.current.playVideo === "function") {
         playerRef.current.playVideo();
@@ -691,6 +791,9 @@ export default function YouglishModal({
     if (!currentResult || !playerRef.current) return;
     if (typeof playerRef.current.seekTo === "function") {
       startSeekPendingRef.current = false;
+      sentenceAutoStoppedRef.current = false;
+      allowContinuousPlayRef.current = false;
+      lastLoopSeekAtRef.current = Date.now();
       playerRef.current.seekTo(sentenceStartTime, true);
       playerRef.current.playVideo();
       setCurrentTime(sentenceStartTime);
@@ -701,8 +804,8 @@ export default function YouglishModal({
   const handleRewind5s = () => {
     if (!currentResult || !playerRef.current) return;
     if (typeof playerRef.current.seekTo === "function") {
-      // Strictly stay within this sentence (never rewind before sentenceStartTime)
-      const newTime = Math.max(sentenceStartTime, currentTime - 5);
+      const minTime = allowContinuousPlayRef.current ? 0 : sentenceStartTime;
+      const newTime = Math.max(minTime, currentTime - 5);
       playerRef.current.seekTo(newTime, true);
       playerRef.current.playVideo();
       setCurrentTime(newTime);
@@ -713,8 +816,9 @@ export default function YouglishModal({
   const handleForward5s = () => {
     if (!currentResult || !playerRef.current) return;
     if (typeof playerRef.current.seekTo === "function") {
-      const maxTime = Math.max(sentenceStartTime, sentenceEndTime - 0.4);
-      const newTime = Math.min(maxTime, currentTime + 5);
+      const newTime = allowContinuousPlayRef.current
+        ? currentTime + 5
+        : Math.min(Math.max(sentenceStartTime, sentenceEndTime - 0.4), currentTime + 5);
       playerRef.current.seekTo(newTime, true);
       playerRef.current.playVideo();
       setCurrentTime(newTime);
@@ -723,9 +827,13 @@ export default function YouglishModal({
   };
 
   const handleSetSpeed = (rate: number) => {
+    playbackRateRef.current = rate;
     setPlaybackRate(rate);
+    setShowSpeedMenu(false);
     if (playerRef.current && typeof playerRef.current.setPlaybackRate === "function") {
-      playerRef.current.setPlaybackRate(rate);
+      try {
+        playerRef.current.setPlaybackRate(rate);
+      } catch {}
     }
   };
 
@@ -733,6 +841,7 @@ export default function YouglishModal({
     if (currentIndex > 0) {
       setCurrentIndex((prev) => prev - 1);
       setIsPlaying(true);
+      resetSubtitleAnnotations();
     }
   };
 
@@ -740,6 +849,7 @@ export default function YouglishModal({
     if (currentIndex < results.length - 1) {
       setCurrentIndex((prev) => prev + 1);
       setIsPlaying(true);
+      resetSubtitleAnnotations();
     }
   };
 
@@ -749,6 +859,8 @@ export default function YouglishModal({
       setTouchedWordIndex(segIdx);
     }
     if (!playerRef.current || typeof playerRef.current.seekTo !== "function") return;
+    sentenceAutoStoppedRef.current = false;
+    allowContinuousPlayRef.current = false;
     const targetTime = Math.max(sentenceStartTime, wordStartTime);
     playerRef.current.seekTo(targetTime, true);
     playerRef.current.playVideo();
@@ -848,6 +960,91 @@ export default function YouglishModal({
       };
     });
   }, [currentResult, query, sentenceStartTime, realisticSentenceDuration]);
+
+  const displayedSentenceText = useMemo(() => {
+    if (segments.length > 0) {
+      return segments.map((s) => s.word).join("").trim();
+    }
+    return (currentResult?.display || "").trim();
+  }, [segments, currentResult?.display]);
+
+  // Fetch and cache Vietnamese translation for the active Chinese sentence when toggled ON
+  useEffect(() => {
+    if (!isOpen || !showTranslation || !displayedSentenceText) {
+      translationAbortRef.current?.abort();
+      translationAbortRef.current = null;
+      setIsTranslating(false);
+      return;
+    }
+
+    const cached = translationCacheRef.current[displayedSentenceText];
+    if (cached) {
+      setTranslationText(cached);
+      setTranslationError("");
+      setIsTranslating(false);
+      return;
+    }
+
+    translationAbortRef.current?.abort();
+    const controller = new AbortController();
+    translationAbortRef.current = controller;
+    setIsTranslating(true);
+    setTranslationError("");
+    setTranslationText("");
+
+    (async () => {
+      try {
+        const res = await fetch("/api/translate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: displayedSentenceText }),
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+        let accumulated = "";
+        const reader = res.body?.getReader();
+        if (reader) {
+          const decoder = new TextDecoder();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (controller.signal.aborted) {
+              reader.cancel().catch(() => {});
+              return;
+            }
+            accumulated += decoder.decode(value, { stream: true });
+            setTranslationText(accumulated);
+          }
+        } else {
+          accumulated = await res.text();
+          if (!controller.signal.aborted) {
+            setTranslationText(accumulated);
+          }
+        }
+
+        const cleaned = accumulated.trim();
+        if (cleaned && !controller.signal.aborted) {
+          setTranslationText(cleaned);
+          if (!cleaned.startsWith("(")) {
+            translationCacheRef.current[displayedSentenceText] = cleaned;
+          }
+        }
+      } catch (err: any) {
+        if (err?.name === "AbortError") return;
+        console.warn("[YouglishModal Translate Error]", err);
+        setTranslationError("Không thể dịch nghĩa câu này lúc này.");
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsTranslating(false);
+        }
+      }
+    })();
+
+    return () => {
+      controller.abort();
+    };
+  }, [isOpen, showTranslation, displayedSentenceText]);
 
   if (!isOpen) return null;
 
@@ -1030,7 +1227,15 @@ export default function YouglishModal({
 
                 {/* Auto Loop Toggle */}
                 <button
-                  onClick={() => setIsLooping(!isLooping)}
+                  onClick={() => {
+                    const next = !isLooping;
+                    isLoopingRef.current = next;
+                    if (next) {
+                      allowContinuousPlayRef.current = false;
+                      sentenceAutoStoppedRef.current = false;
+                    }
+                    setIsLooping(next);
+                  }}
                   className={`px-2.5 h-8 rounded-full flex items-center justify-center gap-1 border text-xs font-semibold transition-all active:scale-95 cursor-pointer ${
                     isLooping
                       ? "bg-amber-500 text-white border-amber-600 shadow-xs"
@@ -1042,28 +1247,70 @@ export default function YouglishModal({
                   <span className="hidden sm:inline">Lặp</span>
                 </button>
 
-                {/* Speed Toggle (0.75x vs 1x) */}
+                {/* Speed Selector (0.5x, 0.75x, 1.0x, 1.25x, 1.5x) */}
+                <div ref={speedMenuRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowSpeedMenu((prev) => !prev)}
+                    className={`px-2.5 h-8 rounded-full flex items-center justify-center gap-1 border text-xs font-semibold transition-all active:scale-95 cursor-pointer ${
+                      playbackRate !== 1
+                        ? "bg-indigo-600 text-white border-indigo-700 shadow-xs"
+                        : "bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100"
+                    }`}
+                    title="Chọn tốc độ phát (0.5x, 0.75x, 1.0x, 1.25x, 1.5x)"
+                  >
+                    <Gauge className="w-3.5 h-3.5" />
+                    <span>{playbackRate === 1 ? "1.0x" : `${playbackRate}x`}</span>
+                  </button>
+
+                  {showSpeedMenu && (
+                    <div className="absolute bottom-full right-0 mb-1.5 z-30 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg p-1 flex flex-col gap-0.5 min-w-[78px] animate-in fade-in zoom-in-95 duration-100">
+                      {[0.5, 0.75, 1, 1.25, 1.5].map((rate) => {
+                        const label = rate === 1 ? "1.0x" : `${rate}x`;
+                        const isSelected = playbackRate === rate;
+                        return (
+                          <button
+                            key={rate}
+                            type="button"
+                            onClick={() => handleSetSpeed(rate)}
+                            className={`w-full px-2.5 py-1 rounded-lg text-xs font-semibold text-center transition cursor-pointer ${
+                              isSelected
+                                ? "bg-indigo-600 text-white shadow-2xs"
+                                : "text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Vietnamese Translation Toggle (Icon only) */}
                 <button
-                  onClick={() => handleSetSpeed(playbackRate === 1 ? 0.75 : 1)}
-                  className={`px-2.5 h-8 rounded-full flex items-center justify-center gap-1 border text-xs font-semibold transition-all active:scale-95 cursor-pointer ${
-                    playbackRate === 0.75
-                      ? "bg-indigo-600 text-white border-indigo-700 shadow-xs"
+                  type="button"
+                  onClick={() => setShowTranslation((prev) => !prev)}
+                  className={`w-8 h-8 rounded-full flex items-center justify-center border transition-all active:scale-95 cursor-pointer ${
+                    showTranslation
+                      ? "bg-blue-600 text-white border-blue-700 shadow-xs"
                       : "bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100"
                   }`}
-                  title="Thay đổi tốc độ phát (0.75x để nghe chậm rõ từng từ)"
+                  title={showTranslation ? "Ẩn nghĩa tiếng Việt" : "Dịch nghĩa tiếng Việt"}
+                  aria-label={showTranslation ? "Ẩn nghĩa tiếng Việt" : "Dịch nghĩa tiếng Việt"}
                 >
-                  <Gauge className="w-3.5 h-3.5" />
-                  <span>{playbackRate === 1 ? "1.0x" : "0.75x"}</span>
+                  {isTranslating ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Languages className="w-3.5 h-3.5" />
+                  )}
                 </button>
-              </div>
 
-              {/* 3. Subtitle Box: top-right Pinyin icon + per-character Pinyin above Hanzi (hidden by default) */}
-              <div className="relative w-full bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700/90 rounded-2xl px-11 sm:px-14 pt-2.5 pb-2.5 text-center shadow-xs transition-all">
-                {/* Pinyin toggle icon placed in top-right corner of the Chinese sentence box */}
+                {/* Pinyin Toggle (Icon only) */}
                 <button
                   type="button"
                   onClick={() => setShowPinyin((prev) => !prev)}
-                  className={`absolute top-2 right-2 z-20 px-2 h-7 rounded-lg flex items-center justify-center gap-1 border text-[11px] font-semibold transition-all active:scale-95 cursor-pointer ${
+                  className={`w-8 h-8 rounded-full flex items-center justify-center border transition-all active:scale-95 cursor-pointer ${
                     showPinyin
                       ? "bg-emerald-500 text-white border-emerald-600 shadow-xs"
                       : "bg-slate-50 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700 hover:bg-slate-100"
@@ -1072,9 +1319,11 @@ export default function YouglishModal({
                   aria-label={showPinyin ? "Ẩn Pinyin" : "Hiện Pinyin"}
                 >
                   {showPinyin ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                  <span className="hidden sm:inline">Pinyin</span>
                 </button>
+              </div>
 
+              {/* 3. Subtitle Box: Chinese sentence + optional Pinyin + Vietnamese translation below */}
+              <div className="relative w-full bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700/90 rounded-2xl px-3 sm:px-4 pt-2.5 pb-2.5 text-center shadow-xs transition-all">
                 {/* Chinese sentence: black default, orange target word, green karaoke active (matching TextReader) */}
                 <div 
                   className="text-xl sm:text-2xl font-bold tracking-wide leading-snug min-h-[36px] flex flex-wrap items-end justify-center gap-x-1 gap-y-1.5"
@@ -1144,6 +1393,19 @@ export default function YouglishModal({
                     );
                   })}
                 </div>
+
+                {/* Translated Vietnamese meaning below the Chinese sentence */}
+                {showTranslation && (
+                  <div className="mt-2 w-full px-3 py-1.5 rounded-xl bg-blue-50/75 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-800/60 text-xs sm:text-sm font-medium text-blue-800 dark:text-blue-200 leading-relaxed text-center animate-in fade-in duration-150">
+                    {translationError ? (
+                      <span className="text-red-500 dark:text-red-400">{translationError}</span>
+                    ) : translationText ? (
+                      translationText
+                    ) : (
+                      <span className="text-blue-600/80 dark:text-blue-300/80 italic">Đang dịch nghĩa tiếng Việt...</span>
+                    )}
+                  </div>
+                )}
 
                 {/* Progress bar of current sentence */}
                 <div className="w-full bg-slate-100 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden mt-2">

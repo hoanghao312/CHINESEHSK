@@ -298,7 +298,7 @@ export default function AudacityAudioPlayer({
       if (!w) return;
       const isSel = selectedWord === w;
       const isSpk = speakingWord === w;
-      const isSaved = savedWordsRef.current.some(sw => sw.text === w && !sw.isKnown);
+      const isSaved = savedWordsRef.current.some(sw => sw.text === w && !sw.isKnown && !sw.isSuspended);
       const isMis =
         mispronouncedWordsRef.current.some(mw => w.includes(mw) || mw.includes(w)) ||
         contextMispronouncedRef.current.some(mw => w.includes(mw) || mw.includes(w));
@@ -3353,7 +3353,7 @@ export default function AudacityAudioPlayer({
       const endSec = spokenItems.length > 0 ? spokenItems[spokenItems.length - 1].endSec : -1;
       const wordText = group.map(c => c.char).join('');
       const wordPinyin = spokenItems.map(c => c.pinyin).filter(Boolean).join(' ');
-      const isSavedWord = !isPunctGroup && savedWordsRef.current.some(w => w.text === wordText && !w.isKnown);
+      const isSavedWord = !isPunctGroup && savedWordsRef.current.some(w => w.text === wordText && !w.isKnown && !w.isSuspended);
       const isSelectedWord = !isPunctGroup && wordContextMenuRef.current?.token.text === wordText;
       const isSpeakingWord = !isPunctGroup && activeSpeakingWordRef.current === wordText;
       const isMispronouncedWord = !isPunctGroup && !hasVcResult && (

@@ -113,11 +113,18 @@ export interface SyncDatasetPayload {
   tombstones?: SyncTombstones;
 }
 
+export interface SyncConflictFieldDiff {
+  field: string;
+  localValue: string;
+  cloudValue: string;
+}
+
 export interface SyncConflictDetail {
   entityType: 'word' | 'folder' | 'lesson';
   key: string;
   label: string;
   reason: string;
+  diffs?: SyncConflictFieldDiff[];
   localUpdatedAt: number;
   cloudUpdatedAt: number;
 }
@@ -140,6 +147,8 @@ export interface SyncConflictReport {
   };
   reasons: string[];
   divergentItems: SyncConflictDetail[];
+  totalWordDiffs?: number;
+  totalLessonDiffs?: number;
   localSnapshot: SyncDatasetPayload;
   cloudSnapshot: SyncDatasetPayload;
 }

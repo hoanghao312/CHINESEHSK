@@ -76,7 +76,7 @@ export default function CustomFolderSelect({
                 )}
               </div>
               <FolderIcon className="w-4 h-4 text-amber-500/80 shrink-0" />
-              <span className="truncate text-sm">{child.name}</span>
+              <span className="text-sm text-left leading-snug break-words">{child.name}</span>
             </div>
           </div>
           {hasChildren && isExpanded && renderTree(child.id, level + 1, nextVisited)}
@@ -113,7 +113,7 @@ export default function CustomFolderSelect({
       </button>
 
       {isOpen && (
-        <div className="absolute top-full left-0 right-0 mt-1 max-h-[60vh] overflow-y-auto bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-50 py-1.5 scrollbar-thin">
+        <div className="absolute top-full left-0 mt-1 w-max min-w-[max(100%,240px)] max-w-[min(380px,calc(100vw-2rem))] max-h-[60vh] overflow-y-auto bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-50 py-1.5 scrollbar-thin">
           <div
             className={`flex items-center gap-2 px-3 py-2 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors ${selectedFolderId === null || selectedFolderId === 'all' ? 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 font-semibold' : 'text-slate-700 dark:text-slate-300'}`}
             onClick={() => {
@@ -122,7 +122,7 @@ export default function CustomFolderSelect({
             }}
           >
              <FolderIcon className="w-4 h-4 text-amber-500 ml-0.5 shrink-0" />
-             <span className="truncate text-sm">{rootLabel}</span>
+             <span className="text-sm whitespace-nowrap">{rootLabel}</span>
           </div>
 
           {allowUncategorized && (
@@ -134,7 +134,7 @@ export default function CustomFolderSelect({
               }}
             >
                <FolderIcon className="w-4 h-4 text-slate-400 ml-0.5 shrink-0" />
-               <span className="truncate text-sm">Chưa phân loại</span>
+               <span className="text-sm whitespace-nowrap">Chưa phân loại</span>
             </div>
           )}
 

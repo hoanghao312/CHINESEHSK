@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { SavedWord, Token, Folder } from "../types";
-import { Search, Filter, Volume2, Trash2, Dumbbell, AlignLeft, AlignJustify, PanelLeft, BookOpen, Book, Play, PauseCircle, Clock, Award, Star, Plus, X, Check, Loader2, FileSpreadsheet, ArrowLeftRight, Pencil, ChevronDown, ChevronUp, Download, Library, Folder as FolderIcon, FolderPlus, MoreVertical, PlusSquare, MinusSquare, ChevronRight, ArrowLeft, Eraser, Sparkles, Layers, Video, Image as ImageIcon } from "lucide-react";
+import { Search, Filter, Volume2, Trash2, Dumbbell, AlignLeft, ListCollapse, PanelLeft, BookOpen, Book, Play, PauseCircle, Clock, Award, Star, Plus, X, Check, Loader2, FileSpreadsheet, ArrowLeftRight, Pencil, ChevronDown, ChevronUp, Download, Library, Folder as FolderIcon, FolderPlus, MoreVertical, PlusSquare, MinusSquare, ChevronRight, ArrowLeft, Eraser, Sparkles, Layers, Video, Image as ImageIcon } from "lucide-react";
 import { speakMandarin } from "../utils/speech";
 import { motion, AnimatePresence } from "motion/react";
 import * as XLSX from "xlsx";
@@ -36,6 +36,7 @@ interface SavedWordsListProps {
   onSelectWord: (token: Token) => void;
   onAddWord: (wordData: Omit<SavedWord, 'id' | 'savedAt'>) => void;
   onAddWords?: (wordsData: (Omit<SavedWord, 'id' | 'savedAt'> & { folderPath?: string; updateIfExists?: boolean })[]) => Promise<void>;
+  onFlashcardOpenChange?: (isOpen: boolean) => void;
 }
 
 export default function SavedWordsList({
@@ -57,6 +58,7 @@ export default function SavedWordsList({
   onSelectWord,
   onAddWord,
   onAddWords,
+  onFlashcardOpenChange,
 }: SavedWordsListProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
@@ -65,6 +67,13 @@ export default function SavedWordsList({
   const [sortBy, setSortBy] = useState<'default' | 'date_desc' | 'date_asc' | 'score_desc' | 'score_asc'>('default');
   const [showAddForm, setShowAddForm] = useState(false);
   const [flashcardMode, setFlashcardMode] = useState<'zh-vi' | 'vi-zh' | null>(null);
+
+  useEffect(() => {
+    onFlashcardOpenChange?.(flashcardMode !== null);
+    return () => {
+      onFlashcardOpenChange?.(false);
+    };
+  }, [flashcardMode, onFlashcardOpenChange]);
   const [newText, setNewText] = useState("");
   const [newPinyin, setNewPinyin] = useState("");
   const [newTranslation, setNewTranslation] = useState("");
@@ -79,7 +88,6 @@ export default function SavedWordsList({
   const [editPartOfSpeech, setEditPartOfSpeech] = useState("");
   const [editHskLevel, setEditHskLevel] = useState("");
 
-  const [activeFilter, setActiveFilter] = useState<'learning' | 'known' | null>(null);
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   
   const [showFolderModal, setShowFolderModal] = useState(false);
@@ -178,7 +186,7 @@ export default function SavedWordsList({
 
   useEffect(() => {
     setIsSelectAllMode(false);
-  }, [activeFolderId, activeFilter]);
+  }, [activeFolderId]);
 
   const handleWordMouseDown = (
     e: React.MouseEvent,
@@ -293,9 +301,9 @@ export default function SavedWordsList({
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportFolderId, setExportFolderId] = useState<string | null>(null);
   const [exportIncludeSubfolders, setExportIncludeSubfolders] = useState(true);
-  const [exportFilterStatus, setExportFilterStatus] = useState<'all' | 'learning' | 'known'>('all');
+  const [exportFilterStatus, setExportFilterStatus] = useState<'all' | 'active' | 'suspended'>('all');
 
-  // Phím tắt số 5 để chuyển sang Đã biết; phím @ (Shift+2) để Toggle Suspend giống Anki
+  // Phím tắt @ (Shift+2) để Toggle Suspend giống Anki
   useEffect(() => {
     const handleListKeyDown = (e: KeyboardEvent) => {
       const isTextInput = (e.target instanceof HTMLInputElement && e.target.type !== 'checkbox' && e.target.type !== 'radio') || e.target instanceof HTMLTextAreaElement;
@@ -337,58 +345,31 @@ export default function SavedWordsList({
           return;
         }
       }
-
-      if (e.key === '5') {
-        if (!onToggleWordStatus) return;
-
-        // 1. Nếu có từ được chọn (chọn nhiều / tick checkbox)
-        if (selectedWordIds.size > 0) {
-          e.preventDefault();
-          onToggleWordStatus(Array.from(selectedWordIds), true);
-          clearSelection();
-          return;
-        }
-
-        // 2. Nếu đang mở context menu
-        if (contextMenu?.wordId) {
-          e.preventDefault();
-          onToggleWordStatus(contextMenu.wordId, true);
-          setContextMenu(null);
-          return;
-        }
-
-        // 3. Nếu đang rê chuột trên một thẻ từ vựng
-        if (hoveredWordId) {
-          e.preventDefault();
-          onToggleWordStatus(hoveredWordId, true);
-          return;
-        }
-      }
     };
 
     window.addEventListener('keydown', handleListKeyDown);
     return () => window.removeEventListener('keydown', handleListKeyDown);
-  }, [flashcardMode, showFolderModal, folderToDelete, youglishWord, googleImagesWord, showAddForm, editingWordId, showExportModal, selectedWordIds, contextMenu, hoveredWordId, savedWords, onToggleWordStatus, onToggleSuspendWord]);
+  }, [flashcardMode, showFolderModal, folderToDelete, youglishWord, googleImagesWord, showAddForm, editingWordId, showExportModal, selectedWordIds, contextMenu, hoveredWordId, savedWords, onToggleSuspendWord]);
 
   const handleOpenExportModal = (targetFolderId?: string | null) => {
     if (savedWords.length === 0) return;
     let initialFolder: string | null = null;
     if (targetFolderId !== undefined) {
-      initialFolder = targetFolderId === 'all' ? null : targetFolderId;
-    } else if (activeFolderId && activeFolderId !== 'all') {
+      initialFolder = targetFolderId === 'all' || targetFolderId === 'suspended' ? null : targetFolderId;
+    } else if (activeFolderId && activeFolderId !== 'all' && activeFolderId !== 'suspended') {
       initialFolder = activeFolderId;
     }
     setExportFolderId(initialFolder);
     setExportIncludeSubfolders(true);
-    setExportFilterStatus(activeFilter || 'all');
+    setExportFilterStatus(activeFolderId === 'suspended' ? 'suspended' : 'all');
     setShowExportModal(true);
   };
 
   const getExportWordsList = () => {
     return savedWords.filter(word => {
       // Filter by status
-      if (exportFilterStatus === 'learning' && word.isKnown) return false;
-      if (exportFilterStatus === 'known' && !word.isKnown) return false;
+      if (exportFilterStatus === 'active' && (word.isKnown || word.isSuspended)) return false;
+      if (exportFilterStatus === 'suspended' && (word.isKnown || !word.isSuspended)) return false;
 
       // Filter by folder
       if (exportFolderId === null || exportFolderId === 'all') return true;
@@ -460,7 +441,7 @@ export default function SavedWordsList({
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, activeFilter, activeFolderId, hskFilter, sortBy, missingDataFilter]);
+  }, [searchQuery, activeFolderId, hskFilter, sortBy, missingDataFilter]);
 
   // Tự động cuộn danh sách lên đầu trang khi chuyển trang
   useEffect(() => {
@@ -528,15 +509,7 @@ export default function SavedWordsList({
     return path;
   };
 
-  const matchesActiveFilter = (word: SavedWord) => {
-    if (activeFilter === 'learning' && word.isKnown) return false;
-    if (activeFilter === 'known' && !word.isKnown) return false;
-    return true;
-  };
-
   const filteredWords = savedWords.filter((word) => {
-    if (!matchesActiveFilter(word)) return false;
-    
     if (hskFilter.length > 0) {
       const lvl = word.hskLevel || 'Chưa phân loại';
       if (!hskFilter.includes(lvl)) return false;
@@ -557,8 +530,9 @@ export default function SavedWordsList({
       if (!matchMissing) return false;
     }
     
+    if (activeFolderId === 'suspended' && (word.isKnown || !word.isSuspended)) return false;
     if (activeFolderId === 'uncategorized' && word.folderId) return false;
-    if (activeFolderId && activeFolderId !== 'uncategorized' && activeFolderId !== 'all') {
+    if (activeFolderId && activeFolderId !== 'uncategorized' && activeFolderId !== 'all' && activeFolderId !== 'suspended') {
       if (word.folderId !== activeFolderId) {
         let isDescendant = false;
         const visited = new Set<string>();
@@ -965,7 +939,7 @@ export default function SavedWordsList({
       <Flashcards 
         words={savedWords} 
         folders={folders}
-        initialFolderId={activeFolderId}
+        initialFolderId={activeFolderId === 'suspended' ? 'all' : activeFolderId}
         onReviewWord={(id, grade, mode) => {
           if (onReviewWord) onReviewWord(id, grade, mode);
         }} 
@@ -1195,7 +1169,7 @@ export default function SavedWordsList({
               }`}
               title={isCompactView ? "Chuyển sang dạng thẻ đầy đủ" : "Chế độ rút gọn tối giản (1 hàng)"}
             >
-              <AlignJustify className="w-3.5 h-3.5" />
+              <ListCollapse className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={() => setFlashcardMode('zh-vi')}
@@ -1256,46 +1230,6 @@ export default function SavedWordsList({
         </div>
       </div>
           
-      {/* Drive-style Filter Bar */}
-      {(() => {
-        const unknownWords = savedWords.filter(w => !w.isKnown);
-        const suspendedUnknownCount = unknownWords.filter(w => w.isSuspended).length;
-        const knownCount = savedWords.length - unknownWords.length;
-
-        return (
-          <div className="grid grid-cols-2 gap-2 mt-3 mb-2 w-full">
-            <button
-              onClick={() => setActiveFilter(activeFilter === 'learning' ? null : 'learning')}
-              className={`w-full flex justify-center items-center gap-1.5 px-2 py-2 rounded-xl border text-[13px] font-medium transition-colors cursor-pointer ${
-                activeFilter === 'learning' 
-                  ? 'bg-amber-100 border-amber-200 text-amber-800 dark:bg-amber-900/40 dark:border-amber-800 dark:text-amber-300' 
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-750'
-              }`}
-            >
-              <span className="truncate">Chưa biết ({unknownWords.length})</span>
-              {suspendedUnknownCount > 0 && (
-                <span
-                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-200/80 text-amber-900 dark:bg-amber-800/70 dark:text-amber-200 shrink-0"
-                  title={`${suspendedUnknownCount} từ đang tạm hoãn ôn Flashcard (Suspend)`}
-                >
-                  <PauseCircle className="w-2.5 h-2.5" />
-                  {suspendedUnknownCount}
-                </span>
-              )}
-            </button>
-            <button
-              onClick={() => setActiveFilter(activeFilter === 'known' ? null : 'known')}
-              className={`w-full flex justify-center items-center gap-1.5 px-2 py-2 rounded-xl border text-[13px] font-medium transition-colors cursor-pointer ${
-                activeFilter === 'known' 
-                  ? 'bg-green-100 border-green-200 text-green-800 dark:bg-green-900/40 dark:border-green-800 dark:text-green-300' 
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-750'
-              }`}
-            >
-              <span className="truncate">Đã biết ({knownCount})</span>
-            </button>
-          </div>
-        );
-      })()}
       {/* Add Custom Word Form */}
       <AnimatePresence>
         {showAddForm && (
@@ -1364,7 +1298,7 @@ export default function SavedWordsList({
       </AnimatePresence>
 
       {/* Layout Wrapper */}
-      <div className="flex-1 min-h-0 flex flex-col md:flex-row gap-2 sm:gap-3 mt-2 items-stretch h-full pb-2">
+      <div className="flex-1 min-h-0 flex flex-col md:flex-row gap-2 sm:gap-3 mt-3 items-stretch h-full pb-2">
         {/* Compact Horizontal Folder Bar on Mobile */}
         {activeFolderId !== null && (
           <div className="flex md:hidden items-center gap-1.5 overflow-x-auto no-scrollbar py-1.5 px-2 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200 dark:border-slate-700/50 shrink-0 select-none">
@@ -1386,6 +1320,23 @@ export default function SavedWordsList({
               <FolderIcon className="w-3.5 h-3.5 shrink-0" />
               <span>Tất cả</span>
             </button>
+            {(() => {
+              const suspendedCount = savedWords.filter(w => !w.isKnown && w.isSuspended).length;
+              if (suspendedCount === 0 && activeFolderId !== 'suspended') return null;
+              return (
+                <button
+                  onClick={() => setActiveFolderId('suspended')}
+                  className={`shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors ${
+                    activeFolderId === 'suspended'
+                      ? 'bg-amber-500 text-white border border-amber-600'
+                      : 'bg-amber-50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-700/60'
+                  }`}
+                >
+                  <PauseCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>Tạm hoãn ({suspendedCount})</span>
+                </button>
+              );
+            })()}
             <button
               onClick={() => setActiveFolderId('uncategorized')}
               className={`shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors ${
@@ -1457,6 +1408,30 @@ export default function SavedWordsList({
                 <span className="truncate">Tất cả từ vựng</span>
               </button>
               </div>
+              {(() => {
+                const suspendedCount = savedWords.filter(w => !w.isKnown && w.isSuspended).length;
+                if (suspendedCount === 0 && activeFolderId !== 'suspended') return null;
+                return (
+                  <div className="relative group flex items-center">
+                    <button
+                      onClick={() => setActiveFolderId('suspended')}
+                      className={`w-full px-2 py-2 rounded-xl text-sm font-semibold flex items-center justify-between gap-1.5 transition-all cursor-pointer ${
+                        activeFolderId === 'suspended'
+                          ? 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200 border border-amber-300 dark:border-amber-700'
+                          : 'bg-white dark:bg-slate-800 text-amber-800 dark:text-amber-300 border border-slate-200 dark:border-slate-700 hover:bg-amber-50/70 dark:hover:bg-amber-950/30'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <PauseCircle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                        <span className="truncate">Từ tạm hoãn</span>
+                      </span>
+                      <span className="text-xs font-bold px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 shrink-0">
+                        {suspendedCount}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })()}
               <div 
                 className={`relative group flex items-center ${dragOverFolderId === 'root' ? 'ring-2 ring-amber-400 rounded-xl' : ''}`}
                 onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setDragOverFolderId('root'); }}
@@ -1649,7 +1624,8 @@ export default function SavedWordsList({
               onMouseLeave={() => setDragAction(null)}
             >
                 {(() => {
-                  const allCount = savedWords.filter(matchesActiveFilter).length;
+                  const allCount = savedWords.length;
+                  const suspendedCount = savedWords.filter(w => !w.isKnown && w.isSuspended).length;
                   return (
                     <div 
                       onClick={() => setActiveFolderId('all')}
@@ -1665,15 +1641,29 @@ export default function SavedWordsList({
                           <span className="text-[15px] font-medium text-slate-700 dark:text-slate-200 truncate">Tất cả từ vựng</span>
                         </div>
                       </div>
-                      <div className="text-center text-[15px] font-medium text-slate-500">
-                        {allCount}
+                      <div className="relative flex items-center justify-center text-[15px] font-medium text-slate-500">
+                        <span>{allCount}</span>
+                        {suspendedCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActiveFolderId('suspended');
+                            }}
+                            className="absolute right-3 sm:right-4 top-1/2 -translate-y-1/2 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 hover:bg-amber-200 text-amber-800 border border-amber-200/80 dark:bg-amber-900/50 dark:hover:bg-amber-800/70 dark:text-amber-200 dark:border-amber-700/60 shrink-0 transition-colors cursor-pointer"
+                            title={`Xem toàn bộ ${suspendedCount} từ đang tạm hoãn`}
+                          >
+                            <PauseCircle className="w-3 h-3" />
+                            {suspendedCount}
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
                 })()}
 
                 {(() => {
-                  const uncategorizedCount = savedWords.filter(w => !w.folderId && matchesActiveFilter(w)).length;
+                  const uncategorizedCount = savedWords.filter(w => !w.folderId).length;
                   return (
                     <div 
                       onClick={() => setActiveFolderId('uncategorized')}
@@ -1712,7 +1702,6 @@ export default function SavedWordsList({
                     const children = folders.filter(child => child.parentId === f.id);
                     const isExpanded = expandedFolders.has(f.id);
                     const folderWordsCount = savedWords.filter(w => {
-                      if (!matchesActiveFilter(w)) return false;
                       if (w.folderId === f.id) return true;
                       let isDescendant = false;
                       let currentParent = folders.find(pf => pf.id === w.folderId)?.parentId;
@@ -1904,12 +1893,18 @@ export default function SavedWordsList({
               )}
               <Award className="w-12 h-12 text-slate-300 dark:text-slate-700 mb-3" />
               <h4 className="text-base font-semibold text-slate-700 dark:text-slate-300">
-                {searchQuery ? "Không tìm thấy từ vựng nào trùng khớp" : "Thư viện từ vựng còn trống"}
+                {searchQuery
+                  ? "Không tìm thấy từ vựng nào trùng khớp"
+                  : activeFolderId === 'suspended'
+                    ? "Chưa có từ nào đang tạm hoãn"
+                    : "Thư viện từ vựng còn trống"}
               </h4>
               <p className="text-xs text-slate-400 dark:text-slate-500 mt-1 max-w-xs">
                 {searchQuery 
                   ? "Hãy thử tìm bằng từ khoá khác xem sao nhé." 
-                  : "Bấm vào bất cứ từ vựng nào trong đoạn văn và tích vào hình Trái Tim để lưu trữ tại đây."}
+                  : activeFolderId === 'suspended'
+                    ? "Các từ bạn đánh dấu Tạm hoãn ôn sẽ xuất hiện tập trung tại đây."
+                    : "Bấm vào bất cứ từ vựng nào trong đoạn văn và tích vào hình Trái Tim để lưu trữ tại đây."}
               </p>
             </div>
           ) : (
@@ -1994,7 +1989,7 @@ export default function SavedWordsList({
                     </button>
                   );
                 })()}
-                <span>{selectedWordIds.size > 0 ? `Đã chọn ${selectedWordIds.size} / ${sortedWords.length} từ (5: Đã biết • @: Hoãn)` : `${sortedWords.length} từ`}</span>
+                <span>{selectedWordIds.size > 0 ? `Đã chọn ${selectedWordIds.size} / ${sortedWords.length} từ (Phím @: Tạm hoãn)` : `${sortedWords.length} từ`}</span>
               </div>
             </div>
           )}
@@ -2006,7 +2001,7 @@ export default function SavedWordsList({
           >
             <div className="flex flex-col w-full">
             <div
-              key={currentPage + (activeFilter || "") + (activeFolderId || "")}
+              key={currentPage + (activeFolderId || "")}
               className={`p-2 w-full ${
                 !isFolderSidebarOpen
                   ? `grid grid-cols-1 md:grid-cols-2 ${isCompactView ? 'gap-2' : 'gap-2.5'}`
@@ -2182,24 +2177,6 @@ export default function SavedWordsList({
                       <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 border border-amber-200 dark:border-amber-700/60 whitespace-nowrap shrink-0">
                         Tạm hoãn
                       </span>
-                    )}
-                    {!word.isKnown && onToggleSuspendWord && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          e.preventDefault();
-                          onToggleSuspendWord(word.id, !isWordSuspended);
-                        }}
-                        className={`p-1 rounded-lg transition-colors shrink-0 cursor-pointer ${
-                          isWordSuspended
-                            ? 'text-amber-700 bg-amber-100 hover:bg-amber-200 dark:text-amber-300 dark:bg-amber-900/50 dark:hover:bg-amber-900/80 ring-1 ring-amber-300 dark:ring-amber-700'
-                            : 'text-slate-400 hover:text-amber-600 dark:text-slate-500 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/30'
-                        }`}
-                        title={isWordSuspended ? "Bỏ tạm hoãn ôn tập (Anki Unsuspend • @)" : "Tạm hoãn ôn tập (Anki Suspend • @)"}
-                      >
-                        <PauseCircle className="w-3.5 h-3.5" />
-                      </button>
                     )}
                   </div>
                 );
@@ -2411,24 +2388,6 @@ export default function SavedWordsList({
                       >
                         <Dumbbell className="w-3.5 h-3.5" />
                       </button>
-                      {!word.isKnown && onToggleSuspendWord && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            e.preventDefault();
-                            onToggleSuspendWord(word.id, !isWordSuspended);
-                          }}
-                          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                            isWordSuspended
-                              ? 'text-amber-700 bg-amber-100 hover:bg-amber-200 dark:text-amber-300 dark:bg-amber-900/50 dark:hover:bg-amber-900/80 ring-1 ring-amber-300 dark:ring-amber-700'
-                              : 'text-slate-400 hover:text-amber-600 dark:text-slate-500 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/30'
-                          }`}
-                          title={isWordSuspended ? "Bỏ tạm hoãn ôn tập (Anki Unsuspend • @)" : "Tạm hoãn ôn tập (Anki Suspend • @)"}
-                        >
-                          <PauseCircle className="w-3.5 h-3.5" />
-                        </button>
-                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -2752,22 +2711,21 @@ export default function SavedWordsList({
                         </button>
                       );
                     })()}
-                    {onToggleWordStatus && (
+                    {onToggleWordStatus && isCurrentlyKnown && (
                       <button 
                         className="w-full text-left px-4 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2 transition-colors cursor-pointer"
                         onClick={(e) => {
                           e.stopPropagation();
-                          const nextKnown = !isCurrentlyKnown;
                           onToggleWordStatus(
                             targetIds,
-                            nextKnown,
-                            nextKnown ? undefined : { moveToUncategorized: true }
+                            false,
+                            { moveToUncategorized: true }
                           );
                           if (isBulk) clearSelection();
                           setContextMenu(null);
                         }}
                       >
-                        <Check className="w-4 h-4 text-green-500" /> {isCurrentlyKnown ? "Đánh dấu chưa học" : "Đánh dấu đã biết (Phím 5)"}
+                        <Check className="w-4 h-4 text-green-500" /> Chuyển sang chưa biết
                       </button>
                     )}
                     <button 
@@ -3178,17 +3136,17 @@ export default function SavedWordsList({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setExportFilterStatus('learning')}
-                    className={`py-1.5 px-2 text-xs font-semibold rounded-lg transition-all ${exportFilterStatus === 'learning' ? 'bg-white dark:bg-slate-700 text-amber-600 dark:text-amber-400 shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'}`}
+                    onClick={() => setExportFilterStatus('active')}
+                    className={`py-1.5 px-2 text-xs font-semibold rounded-lg transition-all ${exportFilterStatus === 'active' ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'}`}
                   >
-                    Chưa biết
+                    Đang học
                   </button>
                   <button
                     type="button"
-                    onClick={() => setExportFilterStatus('known')}
-                    className={`py-1.5 px-2 text-xs font-semibold rounded-lg transition-all ${exportFilterStatus === 'known' ? 'bg-white dark:bg-slate-700 text-green-600 dark:text-green-400 shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'}`}
+                    onClick={() => setExportFilterStatus('suspended')}
+                    className={`py-1.5 px-2 text-xs font-semibold rounded-lg transition-all ${exportFilterStatus === 'suspended' ? 'bg-white dark:bg-slate-700 text-amber-600 dark:text-amber-400 shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'}`}
                   >
-                    Đã biết
+                    Tạm hoãn
                   </button>
                 </div>
               </div>

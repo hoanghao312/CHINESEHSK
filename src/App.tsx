@@ -213,6 +213,9 @@ export default function App() {
   const [syncProgress, setSyncProgress] = useState<number>(0);
   const [syncLessonCount, setSyncLessonCount] = useState<number>(0);
   const [syncLessonProgress, setSyncLessonProgress] = useState<number>(0);
+  const [syncElapsedSec, setSyncElapsedSec] = useState<number>(0);
+  const [lastSyncDurationSec, setLastSyncDurationSec] = useState<number | null>(null);
+  const syncStartedAtRef = useRef<number | null>(null);
   const [lastSyncTime, setLastSyncTime] = useState<Date | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [cloudStats, setCloudStats] = useState<CloudFetchStats | null>(null);
@@ -282,6 +285,7 @@ export default function App() {
       autoSyncAbortControllerRef.current.abort();
       autoSyncAbortControllerRef.current = null;
     }
+    resetSyncTimer();
     setSyncStatus(activeConflict ? 'conflict' : 'idle');
   };
 
@@ -367,6 +371,8 @@ export default function App() {
   const [isNavVisible, setIsNavVisible] = useState(true);
   const lastScrollYRef = useRef(0);
   const bottomNavRef = useRef<HTMLElement | null>(null);
+  const navOpenedByHoverRef = useRef<boolean>(false);
+  const navHoverHideTimerRef = useRef<number | null>(null);
   const [inputSourceTab, setInputSourceTab] = useState<"paste" | "file" | "dict" | "practice_docs" | "missing_words">("paste");
   const [isInlineEditing, setIsInlineEditing] = useState(false);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -407,6 +413,10 @@ export default function App() {
   const isDraggingRef = useRef(false);
   const initialLoadCompletedRef = useRef(false);
   const autoSyncTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const isFlashcardOpenRef = useRef(false);
+  const suppressFlashcardAutoSyncRef = useRef(false);
+  const suppressedFlashcardDataHashRef = useRef<string | null>(null);
+  const [hasPendingFlashcardSync, setHasPendingFlashcardSync] = useState<boolean>(false);
   const analyzeRequestIdRef = useRef<number>(0);
   const lessonAnalyzeRequestIdRef = useRef<number>(0);
   const defaultLessonTokensRef = useRef<Token[]>([]);
@@ -510,9 +520,25 @@ export default function App() {
   const PRE_SYNC_BACKUP_KEY = "thao_mochi_pre_sync_backup";
   const getBaseHashStorageKey = (uid: string) => `thao_mochi_sync_base_${uid}`;
 
+  const clearPendingFlashcardManualSync = () => {
+    suppressFlashcardAutoSyncRef.current = false;
+    suppressedFlashcardDataHashRef.current = null;
+    setHasPendingFlashcardSync(false);
+  };
+
+  const markPendingFlashcardManualSync = () => {
+    suppressFlashcardAutoSyncRef.current = true;
+    if (autoSyncTimeoutRef.current) {
+      clearTimeout(autoSyncTimeoutRef.current);
+      autoSyncTimeoutRef.current = null;
+    }
+    setHasPendingFlashcardSync(true);
+  };
+
   const persistBaseHashes = (uid: string | undefined, dataHash: string, gravesHash: string) => {
     baseDataHashRef.current = dataHash;
     baseGravesHashRef.current = gravesHash;
+    clearPendingFlashcardManualSync();
     if (!uid) return;
     try {
       localStorage.setItem(getBaseHashStorageKey(uid), JSON.stringify({ dataHash, gravesHash, savedAt: Date.now() }));
@@ -685,6 +711,60 @@ export default function App() {
     }, 60);
   };
 
+  const formatSyncDuration = (seconds: number): string => {
+    if (seconds < 60) return `${seconds.toFixed(1)} giây`;
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.round(seconds % 60);
+    return `${mins} phút ${secs < 10 ? `0${secs}` : secs} giây`;
+  };
+
+  const startSyncTracking = (
+    mode: 'pushing' | 'pulling',
+    estimatedWords: number,
+    estimatedLessons: number
+  ) => {
+    const now = Date.now();
+    syncStartedAtRef.current = now;
+    setSyncElapsedSec(0);
+    setLastSyncDurationSec(null);
+    setSyncProgress(0);
+    setSyncWordCount(Math.max(0, estimatedWords));
+    setSyncLessonProgress(0);
+    setSyncLessonCount(Math.max(0, estimatedLessons));
+    setSyncStatus(mode);
+  };
+
+  const completeSyncTracking = (finalStatus: 'success_push' | 'success_pull') => {
+    const elapsed =
+      syncStartedAtRef.current !== null
+        ? Math.max(0.1, (Date.now() - syncStartedAtRef.current) / 1000)
+        : Math.max(0.1, syncElapsedSec);
+    syncStartedAtRef.current = null;
+    setSyncElapsedSec(elapsed);
+    setLastSyncDurationSec(elapsed);
+    setSyncStatus(finalStatus);
+  };
+
+  const resetSyncTimer = () => {
+    syncStartedAtRef.current = null;
+  };
+
+  useEffect(() => {
+    if (syncStatus !== 'pushing' && syncStatus !== 'pulling') return;
+    if (syncStartedAtRef.current === null) {
+      syncStartedAtRef.current = Date.now();
+      setSyncElapsedSec(0);
+    }
+    const updateElapsed = () => {
+      if (syncStartedAtRef.current !== null) {
+        setSyncElapsedSec(Math.max(0, (Date.now() - syncStartedAtRef.current) / 1000));
+      }
+    };
+    updateElapsed();
+    const timer = window.setInterval(updateElapsed, 150);
+    return () => window.clearInterval(timer);
+  }, [syncStatus]);
+
   const pauseAutoPushForConflict = (conflict: SyncConflictReport) => {
     if (autoSyncTimeoutRef.current) {
       clearTimeout(autoSyncTimeoutRef.current);
@@ -694,6 +774,7 @@ export default function App() {
       autoSyncAbortControllerRef.current.abort();
       autoSyncAbortControllerRef.current = null;
     }
+    resetSyncTimer();
     isConflictPausedRef.current = true;
     setActiveConflict(conflict);
     setDeferredConflict(conflict);
@@ -817,7 +898,12 @@ export default function App() {
     }
 
     // Case 2: Cloud unchanged while local modified -> fast-forward push local to Cloud
-    if (storedBase && cloudHash === storedBase && localHash !== storedBase) {
+    if (
+      storedBase &&
+      cloudHash === storedBase &&
+      localHash !== storedBase &&
+      (source !== 'realtime' || !suppressedFlashcardDataHashRef.current)
+    ) {
       await pushDatasetToCloud(user.uid, effLocal, combinedGraves, signal);
       applyDatasetToApp(effLocal, combinedGraves, user.uid);
       return 'synced_push';
@@ -939,11 +1025,7 @@ useEffect(() => {
         isConflictPausedRef.current = false;
         setActiveConflict(null);
         setDeferredConflict(null);
-        setSyncStatus('pulling');
-        setSyncProgress(0);
-        setSyncWordCount(0);
-        setSyncLessonProgress(0);
-        setSyncLessonCount(0);
+        startSyncTracking('pulling', 0, 0);
         try {
           syncAbortControllerRef.current = new AbortController();
           const cloudData = await fetchDataFromFirestore(
@@ -960,19 +1042,24 @@ useEffect(() => {
               },
             }
           );
-          if (!cloudData) return;
+          if (!cloudData) {
+            resetSyncTimer();
+            setSyncStatus('idle');
+            return;
+          }
 
           const outcome = await processIncomingCloudData(user, cloudData, 'initial', syncAbortControllerRef.current.signal);
           if (outcome !== 'conflict') {
             setLastSyncTime(new Date());
-            setSyncStatus(outcome === 'synced_push' ? 'success_push' : 'success_pull');
+            completeSyncTracking(outcome === 'synced_push' ? 'success_push' : 'success_pull');
             setTimeout(() => {
               setSyncStatus((prev) => (prev === 'success_pull' || prev === 'success_push' ? 'idle' : prev));
-            }, 3000);
+            }, 4000);
           }
 
           attachRealtimeListener(user, cloudData?.syncMeta?.revision, cloudData?.syncMeta?.checksum);
         } catch (error: any) {
+          resetSyncTimer();
           setSyncStatus('idle');
           if (error.message === "Aborted") return;
           console.warn("Lỗi khi đồng bộ từ Cloud (có thể do offline):", error.message);
@@ -1027,6 +1114,16 @@ useEffect(() => {
       return;
     }
 
+    // Flashcard reviews are saved locally and wait for user's explicit manual sync
+    if (suppressFlashcardAutoSyncRef.current) {
+      suppressFlashcardAutoSyncRef.current = false;
+      suppressedFlashcardDataHashRef.current = currentDataHash;
+      return;
+    }
+    if (suppressedFlashcardDataHashRef.current !== null && currentDataHash === suppressedFlashcardDataHashRef.current) {
+      return;
+    }
+
     if (autoSyncTimeoutRef.current) {
       clearTimeout(autoSyncTimeoutRef.current);
     }
@@ -1040,24 +1137,22 @@ useEffect(() => {
       autoSyncAbortControllerRef.current = controller;
 
       setSyncError(null);
-      setSyncProgress(0);
-      setSyncWordCount(savedWords.length);
-      setSyncLessonProgress(0);
-      setSyncLessonCount(savedLessons.length);
-      setSyncStatus('pushing');
+      startSyncTracking('pushing', currentPayload.savedWords.length, currentPayload.savedLessons.length);
 
       pushDatasetToCloud(currentUser.uid, currentPayload, syncTombstones, controller.signal, false)
         .then(() => {
+          setSyncProgress(currentPayload.savedWords.length);
           setSyncWordCount(currentPayload.savedWords.length);
           setSyncLessonCount(currentPayload.savedLessons.length);
           setSyncLessonProgress(currentPayload.savedLessons.length);
           setLastSyncTime(new Date());
-          setSyncStatus('success_push');
+          completeSyncTracking('success_push');
           setTimeout(() => {
             setSyncStatus((prev) => (prev === 'success_push' ? 'idle' : prev));
-          }, 2500);
+          }, 3500);
         })
         .catch((e) => {
+          resetSyncTimer();
           if (e?.message === "Aborted") return;
           console.warn("Auto-sync failed:", e);
           setSyncStatus(isConflictPausedRef.current ? 'conflict' : 'idle');
@@ -1598,11 +1693,7 @@ useEffect(() => {
     }
     setSyncError(null);
     setSyncNotice(null);
-    setSyncProgress(0);
-    setSyncWordCount(savedWords.length > 0 ? savedWords.length : 50);
-    setSyncLessonProgress(0);
-    setSyncLessonCount(savedLessons.length);
-    setSyncStatus('pulling');
+    startSyncTracking('pulling', savedWords.length > 0 ? savedWords.length : 50, savedLessons.length);
     syncAbortControllerRef.current = new AbortController();
     try {
       const cloudData = await fetchDataFromFirestore(
@@ -1628,18 +1719,20 @@ useEffect(() => {
       if (outcome !== 'conflict') {
         setLastSyncTime(new Date());
         if (outcome === 'unchanged') {
+          clearPendingFlashcardManualSync();
           setSyncNotice('Mọi từ vựng, thư mục và bài học đã khớp hoàn toàn với Cloud.');
-          setSyncStatus('success_pull');
+          completeSyncTracking('success_pull');
         } else {
           setSyncNotice(outcome === 'synced_push' ? 'Đã đẩy toàn bộ thay đổi mới lên Cloud.' : 'Đã tải các thay đổi mới từ Cloud về máy.');
-          setSyncStatus(outcome === 'synced_push' ? 'success_push' : 'success_pull');
+          completeSyncTracking(outcome === 'synced_push' ? 'success_push' : 'success_pull');
         }
         setTimeout(() => {
           setSyncStatus((prev) => (prev === 'success_pull' || prev === 'success_push' ? 'idle' : prev));
           setSyncNotice(null);
-        }, 3500);
+        }, 4000);
       }
     } catch (error: any) {
+      resetSyncTimer();
       setSyncStatus(isConflictPausedRef.current ? 'conflict' : 'idle');
       if (error?.message === "Aborted") return;
       if (error?.message === "QuotaExceeded") {
@@ -1666,27 +1759,31 @@ useEffect(() => {
 
     try {
       if (choice === 'keep_local') {
-        setSyncStatus('pushing');
+        startSyncTracking('pushing', conflict.localSnapshot.savedWords.length, conflict.localSnapshot.savedLessons.length);
         const graves = conflict.localSnapshot.tombstones || syncTombstones;
         await pushDatasetToCloud(currentUser.uid, conflict.localSnapshot, graves, syncAbortControllerRef.current.signal, true);
         applyDatasetToApp(conflict.localSnapshot, graves, currentUser.uid);
-        setSyncStatus('success_push');
+        completeSyncTracking('success_push');
         setSyncNotice('Đã giữ bản trên máy này và cập nhật toàn bộ lên Cloud.');
       } else if (choice === 'keep_cloud') {
-        setSyncStatus('pulling');
+        startSyncTracking('pulling', conflict.cloudSnapshot.savedWords.length, conflict.cloudSnapshot.savedLessons.length);
         savePreSyncAutoBackup(conflict.localSnapshot, 'Trước khi giữ bản từ Cloud');
         const cloudGraves = conflict.cloudSnapshot.tombstones || syncTombstones;
         applyDatasetToApp(conflict.cloudSnapshot, cloudGraves, currentUser.uid);
         await pushDatasetToCloud(currentUser.uid, conflict.cloudSnapshot, cloudGraves, syncAbortControllerRef.current.signal, false);
-        setSyncStatus('success_pull');
+        completeSyncTracking('success_pull');
         setSyncNotice('Đã giữ bản trên Cloud và lưu bản dự phòng dữ liệu cũ trên máy.');
       } else {
-        setSyncStatus('pushing');
+        startSyncTracking(
+          'pushing',
+          Math.max(conflict.localSnapshot.savedWords.length, conflict.cloudSnapshot.savedWords.length),
+          Math.max(conflict.localSnapshot.savedLessons.length, conflict.cloudSnapshot.savedLessons.length)
+        );
         savePreSyncAutoBackup(conflict.localSnapshot, 'Trước khi gộp tự động 2 thiết bị');
         const { merged, tombstones: mergedGraves } = mergeSyncDatasets(conflict.localSnapshot, conflict.cloudSnapshot);
         await pushDatasetToCloud(currentUser.uid, merged, mergedGraves, syncAbortControllerRef.current.signal, false);
         applyDatasetToApp(merged, mergedGraves, currentUser.uid);
-        setSyncStatus('success_push');
+        completeSyncTracking('success_push');
         setSyncNotice('Đã gộp thông minh dữ liệu của cả 2 thiết bị và đồng bộ xong.');
       }
 
@@ -1697,8 +1794,9 @@ useEffect(() => {
       setTimeout(() => {
         setSyncStatus((prev) => (prev === 'success_pull' || prev === 'success_push' ? 'idle' : prev));
         setSyncNotice(null);
-      }, 4000);
+      }, 4500);
     } catch (error: any) {
+      resetSyncTimer();
       if (error?.message !== "Aborted") {
         const msg = error?.message === "QuotaExceeded"
           ? "Không thể hoàn tất xử lý xung đột do hết hạn mức Cloud hôm nay."
@@ -1717,11 +1815,7 @@ useEffect(() => {
     if (!currentUser) return;
     setSyncError(null);
     setSyncNotice(null);
-    setSyncProgress(0);
-    setSyncWordCount(savedWords.length);
-    setSyncLessonProgress(0);
-    setSyncLessonCount(savedLessons.length);
-    setSyncStatus('pushing');
+    startSyncTracking('pushing', savedWords.length, savedLessons.length);
     syncAbortControllerRef.current = new AbortController();
     try {
       const localDataset = buildCurrentLocalDataset();
@@ -1729,17 +1823,19 @@ useEffect(() => {
       isConflictPausedRef.current = false;
       setActiveConflict(null);
       setDeferredConflict(null);
+      setSyncProgress(savedWords.length);
       setSyncWordCount(savedWords.length);
       setSyncLessonCount(savedLessons.length);
       setSyncLessonProgress(savedLessons.length);
       setLastSyncTime(new Date());
-      setSyncNotice('Đã ép tải toàn bộ dữ liệu từ máy này lên Cloud.');
-      setSyncStatus('success_push');
+      setSyncNotice('Đã tải toàn bộ dữ liệu từ máy này lên Cloud.');
+      completeSyncTracking('success_push');
       setTimeout(() => {
         setSyncStatus((prev) => (prev === 'success_push' ? 'idle' : prev));
         setSyncNotice(null);
-      }, 3500);
+      }, 4500);
     } catch (error: any) {
+      resetSyncTimer();
       if (error?.message === "Aborted") {
         setSyncStatus(isConflictPausedRef.current ? 'conflict' : 'idle');
         return;
@@ -1763,7 +1859,7 @@ useEffect(() => {
   const handlePushToCloud = () => {
     if (!currentUser) return;
     setConfirmAction({
-      title: "Ép tải lên Cloud (Đồng bộ 1 chiều)",
+      title: "Tải lên Cloud (Đồng bộ 1 chiều)",
       message: "Thao tác này sẽ lấy toàn bộ từ vựng, thư mục và bài học hiện tại trên máy này ghi đè lên Cloud. Dữ liệu chỉ có trên máy khác (chưa kéo về) sẽ bị thay thế.",
       onConfirm: () => {
         void executeForcePushToCloud();
@@ -1775,11 +1871,7 @@ useEffect(() => {
     if (!currentUser) return;
     setSyncError(null);
     setSyncNotice(null);
-    setSyncProgress(0);
-    setSyncWordCount(savedWords.length > 0 ? savedWords.length : 50);
-    setSyncLessonProgress(0);
-    setSyncLessonCount(savedLessons.length);
-    setSyncStatus('pulling');
+    startSyncTracking('pulling', savedWords.length > 0 ? savedWords.length : 50, savedLessons.length);
     syncAbortControllerRef.current = new AbortController();
     try {
       const cloudData = await fetchDataFromFirestore(
@@ -1801,7 +1893,7 @@ useEffect(() => {
         throw new Error("Không có dữ liệu trên cloud.");
       }
 
-      savePreSyncAutoBackup(buildCurrentLocalDataset(), 'Trước khi ép tải từ Cloud về máy');
+      savePreSyncAutoBackup(buildCurrentLocalDataset(), 'Trước khi tải từ Cloud về máy');
 
       const cloudGraves = normalizeSyncTombstones(cloudData.tombstones || cloudData.syncMeta?.graves);
       const { folders: nextFolders, idRemap: folderIdRemap } = mergeFoldersWithRemap(
@@ -1827,12 +1919,13 @@ useEffect(() => {
       applyDatasetToApp(cleanCloudDataset, cloudGraves, currentUser.uid);
       setLastSyncTime(new Date());
       setSyncNotice('Đã tải bản từ Cloud thay thế máy này (đã lưu bản dự phòng trước đó).');
-      setSyncStatus('success_pull');
+      completeSyncTracking('success_pull');
       setTimeout(() => {
         setSyncStatus((prev) => (prev === 'success_pull' ? 'idle' : prev));
         setSyncNotice(null);
-      }, 3500);
+      }, 4500);
     } catch (error: any) {
+      resetSyncTimer();
       setSyncStatus(isConflictPausedRef.current ? 'conflict' : 'idle');
       if (error.message === "Aborted") return;
       console.warn("Lỗi tải về:", error.message);
@@ -1853,7 +1946,7 @@ useEffect(() => {
   const handlePullFromCloud = () => {
     if (!currentUser) return;
     setConfirmAction({
-      title: "Ép tải từ Cloud về máy (Đồng bộ 1 chiều)",
+      title: "Tải từ Cloud về máy (Đồng bộ 1 chiều)",
       message: "Thao tác này sẽ thay thế dữ liệu hiện trên máy bằng đúng dữ liệu đang lưu trên Cloud (ứng dụng sẽ tự lưu bản dự phòng cục bộ trước khi thay thế).",
       onConfirm: () => {
         void executeForcePullFromCloud();
@@ -2600,25 +2693,10 @@ useEffect(() => {
 
   const renderAudioTransportControls = (
     disabled: boolean,
-    hasContent: boolean,
+    _hasContent: boolean,
     extraControl?: React.ReactNode
   ) => (
     <div className="flex items-center gap-1 sm:gap-1.5 flex-nowrap shrink-0">
-      {/* Loop Toggle */}
-      <button
-        type="button"
-        onClick={() => setIsLoopingParagraph(!isLoopingParagraph)}
-        disabled={!hasContent || disabled}
-        className={`flex items-center justify-center w-7 h-7 sm:w-auto sm:px-2 sm:py-1.5 rounded-lg sm:rounded-xl border text-xs font-semibold transition cursor-pointer sm:min-w-[36px] sm:min-h-[36px] disabled:opacity-50 shrink-0 ${
-          isLoopingParagraph
-            ? "bg-indigo-50 border-indigo-200 text-indigo-700"
-            : "bg-slate-100 hover:bg-slate-200/70 border-slate-200 text-slate-700"
-        }`}
-        title={isLoopingParagraph ? "Đang bật lặp lại (Nhấp để tắt)" : "Lặp lại đoạn văn"}
-      >
-        <Repeat className="w-3.5 h-3.5" />
-      </button>
-
       {/* Voice Selection */}
       <select
         value={selectedVoice?.toLowerCase().includes("yunxi") ? "zh-CN-YunxiNeural" : "zh-CN-XiaoxiaoNeural"}
@@ -2767,8 +2845,9 @@ useEffect(() => {
           </span>
         </div>
 
-        {/* Hàng nút điều khiển đặt giữa bên dưới thanh thời gian: [Lùi] [Nghe / Dừng phát] [Tiến] */}
-        <div className="flex items-center justify-center gap-5 sm:gap-6">
+        {/* Hàng nút điều khiển đặt giữa bên dưới thanh thời gian: [Lùi] [Nghe / Dừng phát] [Tiến] [Lặp lại] */}
+        <div className="flex items-center justify-center gap-4 sm:gap-6">
+          <span className="w-8 h-8 shrink-0" aria-hidden="true" />
           <button
             type="button"
             onClick={() => { void handleStepSentence(-1); }}
@@ -2820,6 +2899,21 @@ useEffect(() => {
             aria-label="Tiến tới đoạn tiếp theo"
           >
             <SkipForward className="w-4 h-4 fill-current" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsLoopingParagraph(!isLoopingParagraph)}
+            disabled={disabled || activeReaderTokens.length === 0}
+            className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+              isLoopingParagraph
+                ? "bg-indigo-100 text-indigo-700 ring-1 ring-indigo-300"
+                : "text-slate-600 hover:text-indigo-600 hover:bg-indigo-50/80"
+            }`}
+            title={isLoopingParagraph ? "Đang bật lặp lại (Nhấp để tắt)" : "Lặp lại đoạn văn"}
+            aria-label={isLoopingParagraph ? "Đang bật lặp lại" : "Lặp lại đoạn văn"}
+          >
+            <Repeat className="w-4 h-4" />
           </button>
         </div>
       </div>
@@ -3344,6 +3438,21 @@ useEffect(() => {
     return savedWords.filter(w => !w.isKnown && !w.isSuspended && (!w.nextReviewDateZhVi || w.nextReviewDateZhVi <= now)).length;
   }, [savedWords]);
 
+  const isSyncingNow = syncStatus === 'pushing' || syncStatus === 'pulling';
+  const totalSyncUnits = syncWordCount + syncLessonCount;
+  const completedSyncUnits =
+    Math.min(syncProgress, syncWordCount) + Math.min(syncLessonProgress, syncLessonCount);
+  const syncCompletionPercent =
+    syncStatus === 'success_push' || syncStatus === 'success_pull'
+      ? 100
+      : totalSyncUnits > 0
+        ? Math.min(99, Math.round((completedSyncUnits / totalSyncUnits) * 100))
+        : 0;
+  const syncRemainingEtaSec =
+    isSyncingNow && syncCompletionPercent >= 5 && syncCompletionPercent < 100 && syncElapsedSec >= 0.4
+      ? Math.max(0.2, (syncElapsedSec * (100 - syncCompletionPercent)) / syncCompletionPercent)
+      : null;
+
   return (
     <div className={`bg-slate-50 text-slate-800 flex flex-col font-sans ${mainTab === 'vocabulary' || mainTab === 'practice' || mainTab === 'chat' || mainTab === 'notebook' || isCurrentlyInListeningRoom || isCurrentlyInReaderLayout ? 'fixed inset-0 overflow-hidden' : 'min-h-[100dvh]'}`} id="interactive-app-root">
       
@@ -3397,14 +3506,31 @@ useEffect(() => {
             <span className="hidden sm:inline truncate max-w-[110px]">
               {currentUser?.displayName ? currentUser.displayName.split(' ')[0] : 'Tài khoản'}
             </span>
-            {syncStatus === 'pushing' || syncStatus === 'pulling' ? (
-              <RefreshCw className="w-3.5 h-3.5 text-indigo-600 animate-spin" />
+            {isSyncingNow ? (
+              <span className="inline-flex items-center gap-1 text-indigo-600 font-bold tabular-nums">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>{syncCompletionPercent}%</span>
+                <span className="hidden sm:inline text-slate-500 font-medium">• {syncElapsedSec.toFixed(1)}s</span>
+              </span>
+            ) : syncStatus === 'success_push' || syncStatus === 'success_pull' ? (
+              <span className="inline-flex items-center gap-1 text-emerald-600 font-bold tabular-nums">
+                <Check className="w-3.5 h-3.5 shrink-0" />
+                <span>100%</span>
+                {lastSyncDurationSec !== null && (
+                  <span className="hidden sm:inline font-medium">• {lastSyncDurationSec.toFixed(1)}s</span>
+                )}
+              </span>
             ) : syncStatus === 'conflict' || deferredConflict ? (
               <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
             ) : currentUser ? (
               <span className="inline-flex items-center gap-1">
-                <Cloud className="w-3.5 h-3.5 text-emerald-600 hidden sm:inline" />
-                {realtimeConnected && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" title="Realtime đang bật" />}
+                <Cloud className={`w-3.5 h-3.5 hidden sm:inline ${hasPendingFlashcardSync ? 'text-amber-500' : 'text-emerald-600'}`} />
+                {(hasPendingFlashcardSync || realtimeConnected) && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${hasPendingFlashcardSync ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                    title={hasPendingFlashcardSync ? 'Có tiến độ Flashcard / Luyện tập chưa đồng bộ — bấm để tự đồng bộ khi cần' : 'Realtime đang bật'}
+                  />
+                )}
               </span>
             ) : null}
           </button>
@@ -4153,6 +4279,9 @@ useEffect(() => {
               }}
               savedWords={savedWords}
               folders={sortedFolders}
+              onFlashcardOpenChange={(isOpen) => {
+                isFlashcardOpenRef.current = isOpen;
+              }}
               onCreateFolder={(name, parentId = null) => {
                 const newFolder = { id: crypto.randomUUID(), name, createdAt: Date.now(), parentId };
                 const updatedFolders = [...folders, newFolder];
@@ -4184,6 +4313,9 @@ useEffect(() => {
               onDeleteFolder={handleDeleteFolder}
               onRemoveWord={handleRemoveSavedWord}
               onToggleWordStatus={(id, isKnown, options) => {
+                if (isFlashcardOpenRef.current) {
+                  markPendingFlashcardManualSync();
+                }
                 const targetIdSet = new Set(Array.isArray(id) ? id : [id]);
                 const now = Date.now();
                 const shouldMoveToUncategorized = !isKnown && Boolean(options?.moveToUncategorized);
@@ -4204,6 +4336,9 @@ useEffect(() => {
                 });
               }}
               onToggleSuspendWord={(id, isSuspended) => {
+                if (isFlashcardOpenRef.current) {
+                  markPendingFlashcardManualSync();
+                }
                 const targetIdSet = new Set(Array.isArray(id) ? id : [id]);
                 const now = Date.now();
                 setSavedWords(prev => {
@@ -4253,6 +4388,7 @@ useEffect(() => {
                 }
               }}
               onReviewWord={(id, grade, mode) => {
+                 markPendingFlashcardManualSync();
                  setSavedWords(prev => {
                    const updated = prev.map(w => {
                      if (w.id === id) {
@@ -4286,6 +4422,7 @@ useEffect(() => {
                  });
               }}
               onResetProgress={(folderId, mode) => {
+                markPendingFlashcardManualSync();
                 const now = Date.now();
                 const folderScope = folderId && folderId !== 'all' && folderId !== 'uncategorized'
                   ? new Set([folderId, ...getFolderDescendantsSafe(folderId)])
@@ -4604,12 +4741,13 @@ useEffect(() => {
               autoGenerateType={practiceTrigger.type} 
               onBack={() => setMainTab('vocabulary')}
               onUpdateWord={(id, updatedData) => {
-              setSavedWords(prev => {
-                const updated = prev.map(w => w.id === id ? { ...w, ...updatedData } : w);
-                localStorage.setItem("saved_chinese_words", JSON.stringify(updated));
-                return updated;
-              });
-            }} />
+                markPendingFlashcardManualSync();
+                setSavedWords(prev => {
+                  const updated = prev.map(w => w.id === id ? { ...w, ...updatedData } : w);
+                  localStorage.setItem("saved_chinese_words", JSON.stringify(updated));
+                  return updated;
+                });
+              }} />
           </div>
         )}
 
@@ -4667,33 +4805,45 @@ useEffect(() => {
                       </div>
                     )}
 
-                    {syncStatus === 'pushing' || syncStatus === 'pulling' ? (
-                      <div className="flex items-center justify-between gap-3 text-sm font-semibold text-blue-600 bg-blue-50 px-4 py-3 rounded-xl border border-blue-100">
-                        <div className="flex flex-col gap-1.5 min-w-0">
-                          <div className="flex items-center gap-2">
-                            <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
-                            <span>
-                              Số từ vựng đồng bộ: {syncProgress}/{syncWordCount}
+                    {isSyncingNow ? (
+                      <div className="flex flex-col gap-2.5 text-sm font-semibold text-blue-700 bg-blue-50 px-4 py-3.5 rounded-xl border border-blue-200">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <RefreshCw className="w-4 h-4 animate-spin shrink-0 text-blue-600" />
+                            <span className="truncate">
+                              {syncStatus === 'pushing' ? 'Đang đẩy dữ liệu lên Cloud...' : 'Đang tải dữ liệu từ Cloud...'}
                             </span>
                           </div>
-                          <div className="flex items-center gap-2">
-                            {syncLessonProgress >= syncLessonCount && (syncLessonCount > 0 || syncProgress > 0) ? (
-                              <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                            ) : (
-                              <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
-                            )}
-                            <span>
-                              Số bài học được đồng bộ: {syncLessonProgress}/{syncLessonCount}
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-blue-600 text-white tabular-nums">
+                              {syncCompletionPercent}%
                             </span>
+                            <button 
+                              onClick={handleStopSync}
+                              className="p-1.5 hover:bg-blue-100 rounded-full transition-colors cursor-pointer"
+                              title="Dừng đồng bộ"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
                           </div>
                         </div>
-                        <button 
-                          onClick={handleStopSync}
-                          className="p-2 hover:bg-blue-100 rounded-full transition-colors shrink-0"
-                          title="Dừng đồng bộ"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
+
+                        <div className="w-full h-2.5 bg-blue-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-blue-600 rounded-full transition-all duration-200"
+                            style={{ width: `${syncCompletionPercent}%` }}
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-blue-700/90 font-medium">
+                          <span className="tabular-nums">
+                            Thời gian đã chạy: <strong>{formatSyncDuration(syncElapsedSec)}</strong>
+                            {syncRemainingEtaSec !== null ? ` • Ước tính còn: ~${formatSyncDuration(syncRemainingEtaSec)}` : ''}
+                          </span>
+                          <span className="tabular-nums">
+                            Từ vựng: {syncProgress}/{syncWordCount} • Bài học: {syncLessonProgress}/{syncLessonCount}
+                          </span>
+                        </div>
                       </div>
                     ) : (
                       <div className="space-y-2.5">
@@ -4710,19 +4860,25 @@ useEffect(() => {
                             onClick={handlePushToCloud}
                             className="flex items-center justify-center gap-2 font-semibold transition-colors px-3.5 py-2.5 rounded-xl text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-xs sm:text-sm cursor-pointer" 
                           >
-                            <Upload className="w-4 h-4" /> Ép tải lên Cloud (1 chiều)
+                            <Upload className="w-4 h-4" /> Tải lên Cloud (1 chiều)
                           </button>
                           <button 
                             type="button"
                             onClick={handlePullFromCloud}
                             className="flex items-center justify-center gap-2 font-semibold transition-colors px-3.5 py-2.5 rounded-xl text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs sm:text-sm cursor-pointer" 
                           >
-                            <Download className="w-4 h-4" /> Ép tải về máy (1 chiều)
+                            <Download className="w-4 h-4" /> Tải về máy (1 chiều)
                           </button>
                         </div>
                       </div>
                     )}
                     
+                    {hasPendingFlashcardSync && !isSyncingNow && !syncNotice && syncStatus === 'idle' && (
+                      <div className="text-xs sm:text-sm font-medium text-amber-800 bg-amber-50 px-4 py-2.5 rounded-xl border border-amber-200 flex items-center gap-2">
+                        <Cloud className="w-4 h-4 shrink-0 text-amber-600" />
+                        <span>Có tiến độ học Flashcard / Luyện tập mới đang lưu trên máy. Bấm <strong>Đồng bộ ngay</strong> khi bạn muốn đẩy lên Cloud.</span>
+                      </div>
+                    )}
                     {syncNotice && (
                       <div className="text-xs sm:text-sm font-medium text-indigo-700 bg-indigo-50 px-4 py-2.5 rounded-xl border border-indigo-200 flex items-center gap-2">
                         <Check className="w-4 h-4 shrink-0" />
@@ -4730,26 +4886,44 @@ useEffect(() => {
                       </div>
                     )}
                     {syncStatus === 'success_push' && (
-                      <div className="flex flex-col gap-1 text-sm font-medium text-emerald-600 bg-emerald-50 px-4 py-2.5 rounded-xl border border-emerald-100">
-                        <div className="flex items-center gap-2">
-                          <Cloud className="w-4 h-4 shrink-0" />
-                          <span>Số từ vựng đồng bộ: {syncWordCount} từ (Đã tải lên)</span>
+                      <div className="flex flex-col gap-1.5 text-sm font-medium text-emerald-700 bg-emerald-50 px-4 py-3 rounded-xl border border-emerald-200">
+                        <div className="flex items-center justify-between gap-2 font-bold">
+                          <span className="flex items-center gap-2">
+                            <Cloud className="w-4 h-4 shrink-0" />
+                            Hoàn thành đồng bộ lên Cloud
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-xs bg-emerald-600 text-white tabular-nums">
+                            100%
+                          </span>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <Check className="w-4 h-4 shrink-0" />
-                          <span>Số bài học được đồng bộ: {syncLessonCount} bài (Đã tải lên)</span>
+                        <div className="text-xs text-emerald-700/90 space-y-0.5">
+                          <div>Số từ vựng: {syncWordCount} từ • Số bài học: {syncLessonCount} bài</div>
+                          {lastSyncDurationSec !== null && (
+                            <div className="font-semibold tabular-nums">
+                              Thời gian đồng bộ: {formatSyncDuration(lastSyncDurationSec)}
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
                     {syncStatus === 'success_pull' && (
-                      <div className="flex flex-col gap-1 text-sm font-medium text-emerald-600 bg-emerald-50 px-4 py-2.5 rounded-xl border border-emerald-100">
-                        <div className="flex items-center gap-2">
-                          <Download className="w-4 h-4 shrink-0" />
-                          <span>Số từ vựng đồng bộ: {syncWordCount} từ (Đã tải về)</span>
+                      <div className="flex flex-col gap-1.5 text-sm font-medium text-emerald-700 bg-emerald-50 px-4 py-3 rounded-xl border border-emerald-200">
+                        <div className="flex items-center justify-between gap-2 font-bold">
+                          <span className="flex items-center gap-2">
+                            <Download className="w-4 h-4 shrink-0" />
+                            Hoàn thành đồng bộ từ Cloud về máy
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-xs bg-emerald-600 text-white tabular-nums">
+                            100%
+                          </span>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <Check className="w-4 h-4 shrink-0" />
-                          <span>Số bài học được đồng bộ: {syncLessonCount} bài (Đã tải về)</span>
+                        <div className="text-xs text-emerald-700/90 space-y-0.5">
+                          <div>Số từ vựng: {syncWordCount} từ • Số bài học: {syncLessonCount} bài</div>
+                          {lastSyncDurationSec !== null && (
+                            <div className="font-semibold tabular-nums">
+                              Thời gian đồng bộ: {formatSyncDuration(lastSyncDurationSec)}
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -4766,9 +4940,10 @@ useEffect(() => {
                         <div>Lần đọc Cloud gần nhất: <span className="font-semibold text-slate-800">{cloudStats.totalMerged} từ</span>{cloudStats.lessonCount !== undefined ? ` • ${cloudStats.lessonCount} bài học` : ''} ({cloudStats.chunkWords} từ trong {cloudStats.chunkDocs} gói, {cloudStats.legacySubcollectionWords + cloudStats.legacyDocWords} từ lưu trữ cũ)</div>
                       )}
                     </div>
-                    {lastSyncTime && syncStatus !== 'pushing' && syncStatus !== 'pulling' && (
+                    {lastSyncTime && !isSyncingNow && (
                       <div className="text-center text-xs text-slate-500">
                         Đồng bộ lần cuối: {lastSyncTime.toLocaleString('vi-VN')}
+                        {lastSyncDurationSec !== null && ` • Hoàn thành 100% trong ${formatSyncDuration(lastSyncDurationSec)}`}
                       </div>
                     )}
                   </div>
@@ -4876,6 +5051,16 @@ useEffect(() => {
       <AnkiSyncConflictModal
         conflict={activeConflict}
         isResolving={isResolvingConflict}
+        syncProgress={
+          isResolvingConflict
+            ? {
+                percent: syncCompletionPercent,
+                elapsedLabel: formatSyncDuration(syncElapsedSec),
+                etaLabel: syncRemainingEtaSec !== null ? formatSyncDuration(syncRemainingEtaSec) : null,
+                detailLabel: `Từ: ${syncProgress}/${syncWordCount} • Bài: ${syncLessonProgress}/${syncLessonCount}`,
+              }
+            : null
+        }
         onResolve={handleResolveSyncConflict}
         onDismiss={() => {
           setDeferredConflict(activeConflict);
@@ -4980,18 +5165,33 @@ useEffect(() => {
         )}
       </AnimatePresence>
 
-      {/* Vùng bấm ở đáy màn hình để hiện thanh điều hướng (khi thanh nav đang ẩn và không ở trong bài học luyện đọc/nghe) */}
+      {/* Vùng di chuột / bấm ở đáy màn hình để hiện thanh điều hướng (khi thanh nav đang ẩn và không ở trong bài học luyện đọc/nghe) */}
       {!isEffectiveNavVisible && !isInsideLessonStudy && !isListeningRoomMaximized && (
-        <div
-          data-bottom-nav-trigger="true"
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            setIsNavVisible(true);
-          }}
-          className="fixed bottom-0 left-0 right-0 h-4 sm:h-5 z-40 cursor-pointer flex items-end justify-center pb-1 group hover:h-6 transition-all"
-          title="Bấm để hiện thanh điều hướng"
-        >
-          <div className="w-28 sm:w-44 h-1 bg-slate-300/80 dark:bg-slate-600/80 rounded-full group-hover:bg-amber-400 group-hover:h-1.5 transition-all shadow-xs" />
+        <div className="fixed bottom-0 left-0 right-0 z-40 pointer-events-none flex items-end justify-center">
+          <div
+            data-bottom-nav-trigger="true"
+            onMouseEnter={() => {
+              if (navHoverHideTimerRef.current !== null) {
+                clearTimeout(navHoverHideTimerRef.current);
+                navHoverHideTimerRef.current = null;
+              }
+              navOpenedByHoverRef.current = true;
+              setIsNavVisible(true);
+            }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              if (navHoverHideTimerRef.current !== null) {
+                clearTimeout(navHoverHideTimerRef.current);
+                navHoverHideTimerRef.current = null;
+              }
+              navOpenedByHoverRef.current = false;
+              setIsNavVisible(true);
+            }}
+            className="pointer-events-auto w-36 sm:w-52 h-5 sm:h-6 cursor-pointer flex items-end justify-center pb-1 group transition-all"
+            title="Di chuột hoặc bấm để hiện thanh điều hướng"
+          >
+            <div className="w-28 sm:w-44 h-1 bg-slate-300/80 dark:bg-slate-600/80 rounded-full group-hover:bg-amber-400 group-hover:h-1.5 transition-all shadow-xs" />
+          </div>
         </div>
       )}
 
@@ -4999,7 +5199,30 @@ useEffect(() => {
       <nav
         ref={bottomNavRef}
         aria-label="Điều hướng chính"
+        onMouseEnter={() => {
+          if (navHoverHideTimerRef.current !== null) {
+            clearTimeout(navHoverHideTimerRef.current);
+            navHoverHideTimerRef.current = null;
+          }
+        }}
+        onMouseLeave={() => {
+          if (!isHomeReaderPinned && navOpenedByHoverRef.current) {
+            if (navHoverHideTimerRef.current !== null) {
+              clearTimeout(navHoverHideTimerRef.current);
+            }
+            navHoverHideTimerRef.current = window.setTimeout(() => {
+              navHoverHideTimerRef.current = null;
+              navOpenedByHoverRef.current = false;
+              setIsNavVisible(false);
+            }, 180);
+          }
+        }}
         onClick={() => {
+          if (navHoverHideTimerRef.current !== null) {
+            clearTimeout(navHoverHideTimerRef.current);
+            navHoverHideTimerRef.current = null;
+          }
+          navOpenedByHoverRef.current = false;
           if (!isHomeReaderPinned) {
             setIsNavVisible(false);
           }

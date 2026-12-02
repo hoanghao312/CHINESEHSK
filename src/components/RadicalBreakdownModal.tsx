@@ -308,22 +308,47 @@ export default function RadicalBreakdownModal({
       return;
     }
 
-    const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+    const fetchDecompositionOnce = async () => {
+      const attemptController = new AbortController();
+      const abortRelay = () => attemptController.abort();
+      controller.signal.addEventListener("abort", abortRelay, { once: true });
+      const timeoutId = window.setTimeout(() => attemptController.abort(), 20000);
+      try {
+        const res = await fetch("/api/decompose-word", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: attemptController.signal,
+          body: JSON.stringify({ word: cleanWord })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.json();
+      } finally {
+        clearTimeout(timeoutId);
+        controller.signal.removeEventListener("abort", abortRelay);
+      }
+    };
 
-    // 3. Tải dữ liệu phân tích bộ thủ chuẩn xác từ máy chủ (hiển thị trạng thái "Đang tải..." trong lúc chờ, tuyệt đối không hiện dữ liệu sai)
-    fetch("/api/decompose-word", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({ word: cleanWord })
-    })
-      .then(res => (res.ok ? res.json() : null))
-      .then(result => {
+    // 3. Tải dữ liệu phân tích bộ thủ chuẩn xác từ máy chủ (kèm retry 1 lần nếu nghẽn tạm thời)
+    (async () => {
+      try {
+        let result: WordDecompositionResult | null = null;
+        try {
+          result = await fetchDecompositionOnce();
+        } catch (firstErr) {
+          if (controller.signal.aborted) throw firstErr;
+          await new Promise(resolve => window.setTimeout(resolve, 400));
+          if (controller.signal.aborted) throw firstErr;
+          result = await fetchDecompositionOnce();
+        }
         if (currentRequestIdRef.current !== thisRequestId) return;
         if (result && result.characters && result.characters.length > 0) {
-          setData(result);
-          if (isValidWordBreakdown(result)) {
-            saveCachedBreakdown(cleanWord, result);
+          const normalizedResult: WordDecompositionResult = {
+            ...result,
+            word: cleanWord,
+          };
+          setData(normalizedResult);
+          if (isValidWordBreakdown(normalizedResult)) {
+            saveCachedBreakdown(cleanWord, normalizedResult);
           } else {
             setLoadError(true);
           }
@@ -331,17 +356,14 @@ export default function RadicalBreakdownModal({
           setLoadError(true);
         }
         setIsLoading(false);
-      })
-      .catch((err) => {
+      } catch (err: any) {
         if (currentRequestIdRef.current !== thisRequestId) return;
-        if (err?.name !== "AbortError" || controller.signal.aborted) {
+        if (err?.name !== "AbortError" || !controller.signal.aborted) {
           setLoadError(true);
           setIsLoading(false);
         }
-      })
-      .finally(() => {
-        clearTimeout(timeoutId);
-      });
+      }
+    })();
   };
 
   // Lấy các chữ Hán trong từ hiện tại
@@ -364,7 +386,7 @@ export default function RadicalBreakdownModal({
   const activeChar = chineseCharsInCurrentWord[selectedCharIndex] || chineseCharsInCurrentWord[0] || "";
 
   // Dữ liệu chỉ hợp lệ khi data thuộc đúng từ currentWord hiện tại
-  const isDataMatching = Boolean(data && data.word === currentWord && data.characters && data.characters.length > 0);
+  const isDataMatching = Boolean(data && data.word?.trim() === currentWord.trim() && data.characters && data.characters.length > 0);
 
   // activeCharData CHỈ ĐƯỢC PHÉP dùng khi có dữ liệu chuẩn xác (từ PRECOMPUTED_CHARACTERS hoặc từ server đã phân tích thật)
   const activeCharData: CharacterDecomposition | null = React.useMemo(() => {

@@ -1249,7 +1249,7 @@ export default function TextReader({
   const unlearnedSavedWordSet = useMemo(() => {
     const set = new Set<string>();
     for (const w of savedWords) {
-      if (!w.isKnown) set.add(w.text);
+      if (!w.isKnown && !w.isSuspended) set.add(w.text);
     }
     return set;
   }, [savedWords]);
@@ -1702,10 +1702,7 @@ export default function TextReader({
         </div>
         <div className="space-y-1.5 max-w-sm">
           <p className="text-lg font-semibold text-slate-700 dark:text-slate-200">
-            AI đang phân tích & từ điển hóa...
-          </p>
-          <p className="text-sm text-slate-400 dark:text-slate-500">
-            Gemini đang phân chia từ vựng, gán phiên âm Pinyin và tìm nghĩa tiếng Việt ngữ cảnh hữu ích nhất cho bạn.
+            Đang tải bài đọc...
           </p>
         </div>
       </div>
@@ -2224,8 +2221,6 @@ export default function TextReader({
 
             const tokenRadiusClass = isInActiveSentence
               ? sentenceInfo.radius
-              : isSelected && !isKaraokeHighlighted
-              ? "rounded-lg"
               : isMispronounced
               ? "rounded-md"
               : "rounded-lg";
@@ -2238,21 +2233,13 @@ export default function TextReader({
 
             const tokenBorderClass = isInActiveSentence
               ? `${sentenceInfo.borderWidths} ${sentenceInfo.borderColors}`
-              : (isSelected && !isKaraokeHighlighted
-                  ? (readingTheme === 'dark' ? "border-y border-x-0 border-transparent ring-1 ring-inset ring-emerald-500/80" : "border-y border-x-0 border-transparent ring-1 ring-inset ring-emerald-400")
-                  : "border-y border-x-0 border-transparent");
+              : "border-y border-x-0 border-transparent";
 
             let buttonClasses = `word-token-element group relative inline-flex flex-col items-center justify-end cursor-pointer transition-all duration-150 ease-out select-text whitespace-nowrap align-bottom ${tokenPaddingClass} pt-2 pb-1 mb-1 ${tokenRadiusClass} ${tokenBorderClass} ${hoverThemeClasses} `;
             if (isMispronounced && !isSelected) buttonClasses += " ring-2 ring-red-400 bg-red-50/50 ";
 
             if (isInActiveSentence) {
                buttonClasses += ` ${activeSentenceBgClass} `;
-            } else if (isSelected && !isKaraokeHighlighted) {
-               buttonClasses += readingTheme === 'dark'
-                 ? " bg-emerald-950/80 shadow-xs scale-[1.05] "
-                 : readingTheme === 'sepia'
-                 ? " bg-[#EFE2C6] shadow-xs scale-[1.05] "
-                 : " bg-emerald-100/85 shadow-xs scale-[1.05] ";
             }
 
             return (
@@ -2352,27 +2339,23 @@ export default function TextReader({
                     <div
                       className={`flex items-end justify-center ${isSpeakerTag ? "px-0" : "px-0.5"} py-0.5 rounded-md ${
                         isKaraokeHighlighted ? "transition-none karaoke-word-active" : "transition-colors duration-150"
-                      } ${
-                        isInActiveSentence && isSelected && !isKaraokeHighlighted
-                          ? (readingTheme === 'dark'
-                              ? "bg-emerald-800/85 ring-1 ring-emerald-400/80 shadow-2xs"
-                              : "bg-emerald-200/85 ring-1 ring-emerald-500/75 shadow-2xs")
-                          : ""
                       }`}
                     >
                       {chars.map((char, charIdx) => {
                         const charPy = pinyinParts[charIdx] || '';
+                        const isParagraphSpoken = index === highlightedTokenIndex;
+                        const selectedGreenClass = "text-[#16b84a] dark:text-green-400";
                         return (
                           <div key={charIdx} className="flex flex-col items-center justify-end">
                             {/* Pinyin ở trên đầu */}
                             <span
                               className={`select-none ${pinyinSizeClass} flex items-center justify-center font-sans tracking-tight ${isKaraokeHighlighted ? 'transition-none' : 'transition-opacity duration-200'} ${isSpeakerTag ? "px-0" : "px-0.5"} ${
-                                isKaraokeHighlighted
+                                isSelected
+                                  ? `${selectedGreenClass} font-semibold`
+                                  : isParagraphSpoken || isKaraokeHighlighted
                                   ? `${activeSpokenColor} font-semibold`
                                   : isSpeakerTag
                                   ? `${activeSpokenColor} font-medium`
-                                  : isSelected
-                                  ? "text-emerald-800 dark:text-emerald-200 font-medium"
                                   : `${basePinyinColor} font-normal`
                               } ${
                                 showPinyin ? "opacity-100 scale-100 max-h-5 mb-[1px]" : "opacity-0 scale-75 max-h-0 mb-0 overflow-hidden"
@@ -2384,15 +2367,15 @@ export default function TextReader({
 
                             {/* Chữ Hán tương ứng ở dưới (cùng cột) */}
                             <span 
-                              className={`${isKaraokeHighlighted ? 'font-bold' : isSpeakerTag ? 'font-semibold' : 'font-normal'} tracking-normal select-text whitespace-nowrap leading-none ${isKaraokeHighlighted ? 'transition-none' : 'transition-opacity duration-200'} ${hanziSizeClass} ${
+                              className={`${isKaraokeHighlighted || isSelected ? 'font-bold' : isSpeakerTag ? 'font-semibold' : 'font-normal'} tracking-normal select-text whitespace-nowrap leading-none ${isKaraokeHighlighted ? 'transition-none' : 'transition-opacity duration-200'} ${hanziSizeClass} ${
                                 !showHanzi ? "opacity-0 select-none pointer-events-none" : ""
                               } ${
-                                isKaraokeHighlighted
+                                isSelected
+                                  ? selectedGreenClass
+                                  : isParagraphSpoken || isKaraokeHighlighted
                                   ? activeSpokenColor
                                   : isSpeakerTag
                                   ? activeSpokenColor
-                                  : isSelected
-                                  ? "text-emerald-800 dark:text-emerald-200"
                                   : baseHanziColor
                               }`}
                               style={{ fontFamily: '"Microsoft YaHei", "微软雅黑", sans-serif' }}

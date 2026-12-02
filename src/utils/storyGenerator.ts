@@ -94,9 +94,9 @@ export function buildStoryGenerationContext(
   }
 
   const targetIds = new Set(targetWords.map((w) => w.id));
-  const knownHelpers = sortedWords
-    .filter((w) => w.isKnown && !targetIds.has(w.id))
-    .slice(0, 200);
+  const suspendedHelpers = sortedWords
+    .filter((w) => !w.isKnown && Boolean(w.isSuspended) && !targetIds.has(w.id))
+    .slice(0, 800);
 
   const formatCompact = (w: SavedWord, index: number) =>
     `${index + 1}. ${w.text}${w.pinyin ? ` (${w.pinyin})` : ''}${w.translation ? `: ${w.translation}` : ''}`;
@@ -107,9 +107,9 @@ export function buildStoryGenerationContext(
       `TỪ VỰNG BẮT BUỘC:\n${targetWords.map((w, i) => formatCompact(w, i)).join('\n')}`
     );
   }
-  if (knownHelpers.length > 0) {
+  if (suspendedHelpers.length > 0) {
     sections.push(
-      `TỪ VỰNG ĐÃ BIẾT HỖ TRỢ NỐI CÂU:\n${knownHelpers.map((w) => w.text).join(', ')}`
+      `TỪ VỰNG TẠM HOÃN HỖ TRỢ NỐI CÂU:\n${suspendedHelpers.map((w) => w.text).join(', ')}`
     );
   }
 
@@ -127,11 +127,20 @@ export function buildStoryPrompt(params: {
   const { format, count, length, filterType, unknownStart, unknownEnd, folderId, topic } = options;
 
   const sortedSavedWords = sortWordsForStoryContext(savedWords || []);
-  const knownWords = sortedSavedWords.filter((w) => w.isKnown).map((w) => w.text);
-  const compactKnownWords = knownWords.slice(0, 200);
+  const suspendedWords = Array.from(
+    new Set(sortedSavedWords.filter((w) => !w.isKnown && Boolean(w.isSuspended)).map((w) => w.text))
+  );
+  const compactKnownWords = suspendedWords.slice(0, 800);
+  const buildStrictSuspendedStr = (requiredWords: string[]) => {
+    const requiredSet = new Set(requiredWords);
+    const allowedConnectors = compactKnownWords.filter((word) => !requiredSet.has(word));
+    return allowedConnectors.length > 0
+      ? `\n\nĐIỀU KIỆN NGHIÊM NGẶT CHO CÁC TỪ CÒN LẠI:\nCác từ vựng còn lại (ngoài danh sách bắt buộc trên) dùng để nối câu TUYỆT ĐỐI CHỈ ĐƯỢC LẤY trong danh sách "Tạm hoãn" sau đây của tôi:\n${allowedConnectors.join(', ')}\n(Không được tự ý dùng từ mới, ngoại trừ các trợ từ ngữ pháp cơ bản như de, le, ma...)`
+      : `\n\nĐIỀU KIỆN NGHIÊM NGẶT CHO CÁC TỪ CÒN LẠI:\nHãy dùng càng ít từ vựng bên ngoài càng tốt vì danh sách "Tạm hoãn" của tôi đang trống. Chỉ dùng các đại từ và trợ từ ngữ pháp thật sự cơ bản.`;
+  };
   const knownStr =
     compactKnownWords.length > 0
-      ? `\n\nĐối với CÁC TỪ VỰNG CÒN LẠI trong câu chuyện (ngoài danh sách bắt buộc), hãy CỐ GẮNG TỐI ĐA sử dụng các từ trong danh sách "Đã biết" sau đây:\n${compactKnownWords.join(', ')}`
+      ? `\n\nĐIỀU KIỆN NGHIÊM NGẶT CHO CÁC TỪ CÒN LẠI:\nCác từ vựng còn lại trong câu chuyện dùng để nối câu TUYỆT ĐỐI CHỈ ĐƯỢC LẤY trong danh sách "Tạm hoãn" sau đây của tôi:\n${compactKnownWords.join(', ')}\n(Không được tự ý dùng từ mới, ngoại trừ các trợ từ ngữ pháp cơ bản như de, le, ma...)`
       : '';
 
   const formatRequirements =
@@ -191,10 +200,11 @@ CONTENT:
     }
 
     const reqStr = `\n- Từ vựng bắt buộc (${selectedUnknown.length} từ): ${selectedUnknown.join(', ')}`;
+    const strictSuspendedStr = buildStrictSuspendedStr(selectedUnknown);
     const boldInstruction = structuredLessonOutput
       ? ''
       : '\n\nHãy làm nổi bật (in đậm) các từ vựng bắt buộc trên trong nội dung.';
-    const prompt = `Tạo ${count} ${format === 'dialogue' ? 'đoạn hội thoại đối đáp giữa 2 người (1 nam và 1 nữ)' : 'câu chuyện/đoạn văn'} bằng tiếng Trung, mỗi ${format === 'dialogue' ? 'đoạn hội thoại' : 'câu chuyện'} khoảng ${length} chữ, chứa các từ vựng bắt buộc sau đây:${reqStr}${boldInstruction}${knownStr}${constraintsStr}`;
+    const prompt = `Tạo ${count} ${format === 'dialogue' ? 'đoạn hội thoại đối đáp giữa 2 người (1 nam và 1 nữ)' : 'câu chuyện/đoạn văn'} bằng tiếng Trung, mỗi ${format === 'dialogue' ? 'đoạn hội thoại' : 'câu chuyện'} khoảng ${length} chữ, chứa các từ vựng bắt buộc sau đây:${reqStr}${boldInstruction}${strictSuspendedStr}${constraintsStr}`;
 
     return { prompt };
   }
@@ -213,10 +223,7 @@ CONTENT:
     return { error: `Thư mục "${folderName}" chưa có từ vựng nào trong Kho từ vựng. Hãy chọn thư mục khác, tab "Từ vựng", hoặc tab "Chủ đề".` };
   }
 
-  const strictKnownStr =
-    compactKnownWords.length > 0
-      ? `\n\nĐIỀU KIỆN NGHIÊM NGẶT CHO CÁC TỪ CÒN LẠI:\nCác từ vựng còn lại (ngoài danh sách bắt buộc trên) dùng để nối câu TUYỆT ĐỐI CHỈ ĐƯỢC LẤY trong danh sách "Đã biết" sau đây của tôi:\n${compactKnownWords.join(', ')}\n(Không được tự ý dùng từ mới, ngoại trừ các trợ từ ngữ pháp cơ bản như de, le, ma...)`
-      : `\n\nĐIỀU KIỆN NGHIÊM NGẶT CHO CÁC TỪ CÒN LẠI:\nHãy dùng càng ít từ vựng bên ngoài càng tốt vì danh sách "Đã biết" của tôi đang trống. Chỉ dùng các đại từ và trợ từ ngữ pháp thật sự cơ bản.`;
+  const strictKnownStr = buildStrictSuspendedStr(folderWords);
 
   const boldInstruction = structuredLessonOutput
     ? ''
