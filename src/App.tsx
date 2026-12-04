@@ -58,6 +58,8 @@ import {
   computeTombstonesHash,
   mergeSyncDatasets,
   detectSyncConflict,
+  migrateKnownWordsToSuspended,
+  migrateDatasetKnownWordsToSuspended,
 } from "./utils/sync";
 import { isValidPinyin, isValidTranslation, mergeTokenWithDictionaries, resolveSyncedWordData } from "./utils/wordDataSync";
 import { prewarmSentenceTranslationsForTokens } from "./utils/sentenceTranslation";
@@ -926,7 +928,9 @@ export default function App() {
       effCloud.folders,
       Object.keys(combinedGraves.folders)
     );
-    const cleanWords = remapSavedWordsFolders(effCloud.savedWords, folderIdRemap, Object.keys(combinedGraves.folders));
+    const cleanWords = migrateKnownWordsToSuspended(
+      remapSavedWordsFolders(effCloud.savedWords, folderIdRemap, Object.keys(combinedGraves.folders))
+    ).words;
     const cleanLessons = remapLessonsFolders(effCloud.savedLessons, folderIdRemap, Object.keys(combinedGraves.folders));
 
     const nextDataset: SyncDatasetPayload = {
@@ -1510,27 +1514,19 @@ useEffect(() => {
     }
   }, []);
 
-  // Chuyển đổi 1 lần: trước tiên tạm hoãn toàn bộ từ "Đã biết", sau đó chuyển qua mục "Chưa biết"
+  // Chuyển đổi 1 lần: tạm hoãn toàn bộ từ "Đã biết" (bao gồm cả khi còn sót từ Cloud/backup cũ) và chuyển qua mục "Chưa biết"
   useEffect(() => {
-    const MIGRATION_KEY = "migrated_known_to_suspended_unknown_v1";
+    const MIGRATION_KEY = "migrated_known_to_suspended_unknown_v2";
     const hasRealWords = savedWords.some((w) => !isUntouchedSampleWord(w));
     if (!hasRealWords) return;
 
     try {
       if (localStorage.getItem(MIGRATION_KEY)) return;
       const now = Date.now();
-      const hasKnownWords = savedWords.some((w) => w.isKnown);
       localStorage.setItem(MIGRATION_KEY, String(now));
-      if (!hasKnownWords) return;
+      const { words: migratedWords, changedCount } = migrateKnownWordsToSuspended(savedWords, now);
+      if (changedCount === 0) return;
 
-      // Bước 1: Tạm hoãn tất cả các từ đang ở trạng thái Đã biết
-      const suspendedKnown = savedWords.map((w) =>
-        w.isKnown ? { ...w, isSuspended: true, lastModified: now } : w
-      );
-      // Bước 2: Chuyển toàn bộ các từ vừa tạm hoãn sang mục Chưa biết
-      const migratedWords = suspendedKnown.map((w) =>
-        w.isKnown ? { ...w, isKnown: false, lastModified: now } : w
-      );
       localStorage.setItem("saved_chinese_words", JSON.stringify(migratedWords));
       setSavedWords(migratedWords);
     } catch (err) {
@@ -1543,6 +1539,13 @@ useEffect(() => {
       setGlobalVoiceURI(selectedVoice);
     }
   }, [selectedVoice]);
+
+  // Reset scroll offset when entering fixed-viewport reader/listening layout (prevents iOS/mobile blank fixed layer)
+  useEffect(() => {
+    if (isCurrentlyInReaderLayout || isCurrentlyInListeningRoom) {
+      window.scrollTo(0, 0);
+    }
+  }, [isCurrentlyInReaderLayout, isCurrentlyInListeningRoom, viewingLessonId]);
 
   // Quản lý hiển thị thanh điều hướng dưới (Bottom Nav):
   // 1. Cố định luôn hiển thị ở tab Học tập (Phân tích & Đọc); ẩn khi vào phòng luyện nghe, bài học hoặc tab từ vựng/bài học
@@ -1769,8 +1772,9 @@ useEffect(() => {
         startSyncTracking('pulling', conflict.cloudSnapshot.savedWords.length, conflict.cloudSnapshot.savedLessons.length);
         savePreSyncAutoBackup(conflict.localSnapshot, 'Trước khi giữ bản từ Cloud');
         const cloudGraves = conflict.cloudSnapshot.tombstones || syncTombstones;
-        applyDatasetToApp(conflict.cloudSnapshot, cloudGraves, currentUser.uid);
-        await pushDatasetToCloud(currentUser.uid, conflict.cloudSnapshot, cloudGraves, syncAbortControllerRef.current.signal, false);
+        const { dataset: migratedCloud } = migrateDatasetKnownWordsToSuspended(conflict.cloudSnapshot);
+        applyDatasetToApp(migratedCloud, cloudGraves, currentUser.uid);
+        await pushDatasetToCloud(currentUser.uid, migratedCloud, cloudGraves, syncAbortControllerRef.current.signal, false);
         completeSyncTracking('success_pull');
         setSyncNotice('Đã giữ bản trên Cloud và lưu bản dự phòng dữ liệu cũ trên máy.');
       } else {
@@ -1781,8 +1785,9 @@ useEffect(() => {
         );
         savePreSyncAutoBackup(conflict.localSnapshot, 'Trước khi gộp tự động 2 thiết bị');
         const { merged, tombstones: mergedGraves } = mergeSyncDatasets(conflict.localSnapshot, conflict.cloudSnapshot);
-        await pushDatasetToCloud(currentUser.uid, merged, mergedGraves, syncAbortControllerRef.current.signal, false);
-        applyDatasetToApp(merged, mergedGraves, currentUser.uid);
+        const { dataset: migratedMerged } = migrateDatasetKnownWordsToSuspended(merged);
+        await pushDatasetToCloud(currentUser.uid, migratedMerged, mergedGraves, syncAbortControllerRef.current.signal, false);
+        applyDatasetToApp(migratedMerged, mergedGraves, currentUser.uid);
         completeSyncTracking('success_push');
         setSyncNotice('Đã gộp thông minh dữ liệu của cả 2 thiết bị và đồng bộ xong.');
       }
@@ -1913,10 +1918,14 @@ useEffect(() => {
         cloudGraves
       ).dataset;
 
+      const { dataset: migratedCloudDataset, changedCount } = migrateDatasetKnownWordsToSuspended(cleanCloudDataset);
       isConflictPausedRef.current = false;
       setActiveConflict(null);
       setDeferredConflict(null);
-      applyDatasetToApp(cleanCloudDataset, cloudGraves, currentUser.uid);
+      applyDatasetToApp(migratedCloudDataset, cloudGraves, currentUser.uid);
+      if (changedCount > 0) {
+        await pushDatasetToCloud(currentUser.uid, migratedCloudDataset, cloudGraves, syncAbortControllerRef.current.signal, false);
+      }
       setLastSyncTime(new Date());
       setSyncNotice('Đã tải bản từ Cloud thay thế máy này (đã lưu bản dự phòng trước đó).');
       completeSyncTracking('success_pull');
@@ -1973,8 +1982,9 @@ useEffect(() => {
         onConfirm: () => {
           const graves = restored.tombstones || syncTombstones;
           const sanitized = sanitizeSavedLessons(restored.savedLessons || []);
-          setSavedWords(restored.savedWords || []);
-          localStorage.setItem("saved_chinese_words", JSON.stringify(restored.savedWords || []));
+          const restoredWords = migrateKnownWordsToSuspended(restored.savedWords || []).words;
+          setSavedWords(restoredWords);
+          localStorage.setItem("saved_chinese_words", JSON.stringify(restoredWords));
           setFolders(restored.folders || []);
           localStorage.setItem("saved_chinese_folders", JSON.stringify(restored.folders || []));
           setHistoricalMissingWords(restored.historicalMissingWords || []);
@@ -2052,11 +2062,13 @@ useEffect(() => {
       });
       const localOnlyWords = savedWords.filter(w => !backupWordMap.has(w.id) && !backupWordMap.has(w.text));
       const { folders: nextFolders, idRemap: folderIdRemap } = mergeFoldersWithRemap(parsed.folders || [], folders, deletedFolderIds);
-      const nextWords = remapSavedWordsFolders(
-        [...(parsed.savedWords || []), ...localOnlyWords],
-        folderIdRemap,
-        deletedFolderIds
-      );
+      const nextWords = migrateKnownWordsToSuspended(
+        remapSavedWordsFolders(
+          [...(parsed.savedWords || []), ...localOnlyWords],
+          folderIdRemap,
+          deletedFolderIds
+        )
+      ).words;
       const nextMissing = mergeMissingWords(historicalMissingWords, parsed.historicalMissingWords || []);
       const nextDict = mergeCustomDict(customDict, parsed.customDict || {});
       const nextLessons = sanitizeSavedLessons(
@@ -2160,24 +2172,30 @@ useEffect(() => {
         const savedDictStr = localStorage.getItem("custom_chinese_dictionary") || "{}";
         let parsedDict: Record<string, Partial<Token>> = {};
         try {
-          parsedDict = JSON.parse(savedDictStr);
+          const parsed = JSON.parse(savedDictStr);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            parsedDict = parsed;
+          }
         } catch (_) {}
 
-        let currentSavedList: SavedWord[] = savedWords;
+        let currentSavedList: SavedWord[] = Array.isArray(savedWords) ? savedWords : [];
         if (currentSavedList.length === 0) {
           try {
             const rawSaved = localStorage.getItem("saved_chinese_words");
-            if (rawSaved) currentSavedList = JSON.parse(rawSaved);
+            const parsedSaved = rawSaved ? JSON.parse(rawSaved) : [];
+            if (Array.isArray(parsedSaved)) currentSavedList = parsedSaved;
           } catch (_) {}
         }
         const savedMap = new Map<string, SavedWord>();
         for (const sw of currentSavedList) {
-          if (!savedMap.has(sw.text)) savedMap.set(sw.text, sw);
+          if (sw?.text && !savedMap.has(sw.text)) savedMap.set(sw.text, sw);
         }
 
-        return rawList.map((t: Token) =>
-          mergeTokenWithDictionaries(t, savedMap.get(t.text), parsedDict[t.text])
-        );
+        return (Array.isArray(rawList) ? rawList : [])
+          .filter((t): t is Token => Boolean(t && typeof t === "object" && typeof t.text === "string"))
+          .map((t: Token) =>
+            mergeTokenWithDictionaries(t, savedMap.get(t.text), parsedDict[t.text])
+          );
       };
 
       if (precomputedTokens && precomputedTokens.length > 0 && targetZh && precomputedZh === targetZh) {
@@ -2292,24 +2310,30 @@ useEffect(() => {
         const savedDictStr = localStorage.getItem("custom_chinese_dictionary") || "{}";
         let parsedDict: Record<string, Partial<Token>> = {};
         try {
-          parsedDict = JSON.parse(savedDictStr);
+          const parsed = JSON.parse(savedDictStr);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            parsedDict = parsed;
+          }
         } catch (_) {}
 
-        let currentSavedList: SavedWord[] = savedWords;
+        let currentSavedList: SavedWord[] = Array.isArray(savedWords) ? savedWords : [];
         if (currentSavedList.length === 0) {
           try {
             const rawSaved = localStorage.getItem("saved_chinese_words");
-            if (rawSaved) currentSavedList = JSON.parse(rawSaved);
+            const parsedSaved = rawSaved ? JSON.parse(rawSaved) : [];
+            if (Array.isArray(parsedSaved)) currentSavedList = parsedSaved;
           } catch (_) {}
         }
         const savedMap = new Map<string, SavedWord>();
         for (const sw of currentSavedList) {
-          if (!savedMap.has(sw.text)) savedMap.set(sw.text, sw);
+          if (sw?.text && !savedMap.has(sw.text)) savedMap.set(sw.text, sw);
         }
 
-        return rawList.map((t: Token) =>
-          mergeTokenWithDictionaries(t, savedMap.get(t.text), parsedDict[t.text])
-        );
+        return (Array.isArray(rawList) ? rawList : [])
+          .filter((t): t is Token => Boolean(t && typeof t === "object" && typeof t.text === "string"))
+          .map((t: Token) =>
+            mergeTokenWithDictionaries(t, savedMap.get(t.text), parsedDict[t.text])
+          );
       };
 
       if (precomputedTokens && precomputedTokens.length > 0 && targetZh && precomputedZh === targetZh) {
@@ -2420,7 +2444,7 @@ useEffect(() => {
   };
 
   const activeReaderTokens = (mainTab === 'lessons' && viewingLessonId) ? lessonTokens : tokens;
-  const activeReaderPlainText = activeReaderTokens.map((t) => t.text).join("");
+  const activeReaderPlainText = activeReaderTokens.map((t) => t?.text || "").join("");
 
   const activeSentenceTimeline = useMemo(
     () => buildReaderSentenceTimeline(activeReaderTokens, activeSpeechPlan),
@@ -3520,8 +3544,8 @@ useEffect(() => {
                   <span className="hidden sm:inline font-medium">• {lastSyncDurationSec.toFixed(1)}s</span>
                 )}
               </span>
-            ) : syncStatus === 'conflict' || deferredConflict ? (
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+            ) : (syncStatus === 'conflict' || deferredConflict) ? (
+              null
             ) : currentUser ? (
               <span className="inline-flex items-center gap-1">
                 <Cloud className={`w-3.5 h-3.5 hidden sm:inline ${hasPendingFlashcardSync ? 'text-amber-500' : 'text-emerald-600'}`} />
@@ -3536,41 +3560,6 @@ useEffect(() => {
           </button>
         </div>
       </header>
-
-      {/* Thanh tiến độ đồng bộ nổi gọn khi đang ở tab khác */}
-      {isSyncingNow && mainTab !== 'account' && !activeConflict && (
-        <div className="fixed top-14 sm:top-16 right-3 sm:right-6 z-40 w-[265px] sm:w-[320px] bg-white/95 backdrop-blur-md border border-indigo-200 rounded-2xl shadow-lg p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2 text-xs font-bold text-indigo-700">
-            <span className="flex items-center gap-1.5 truncate">
-              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-              <span className="truncate">
-                {syncStatus === 'pushing' ? 'Đang đẩy đồng bộ lên Cloud' : 'Đang tải đồng bộ từ Cloud'}
-              </span>
-            </span>
-            <span className="tabular-nums shrink-0">{syncCompletionPercent}%</span>
-          </div>
-          <div className="w-full h-2 bg-indigo-100 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-indigo-600 rounded-full transition-all duration-200"
-              style={{ width: `${syncCompletionPercent}%` }}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
-            <span className="tabular-nums">
-              Thời gian: <strong>{formatSyncDuration(syncElapsedSec)}</strong>
-              {syncRemainingEtaSec !== null ? ` • Còn ~${formatSyncDuration(syncRemainingEtaSec)}` : ''}
-            </span>
-            <button
-              type="button"
-              onClick={handleStopSync}
-              className="text-slate-400 hover:text-rose-600 p-0.5 rounded transition-colors cursor-pointer"
-              title="Dừng đồng bộ"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Main Container Layout */}
       <div className={`flex-1 w-full mx-auto flex flex-col ${
@@ -3922,7 +3911,7 @@ useEffect(() => {
                 },
               })
             ) : (
-              <div className={`flex flex-col overflow-hidden ${isCurrentlyInReaderLayout ? 'flex-1 min-h-0' : ''}`}>
+              <div className={`flex flex-col overflow-hidden ${isCurrentlyInReaderLayout ? 'flex-1 min-h-[180px] sm:min-h-0' : ''}`}>
                 <TextReader
                   tokens={tokens}
                   showPinyin={showPinyin}
@@ -4198,7 +4187,7 @@ useEffect(() => {
                     },
                   })
                 ) : (
-                  <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <div className="flex-1 min-h-[180px] sm:min-h-0 flex flex-col overflow-hidden">
                     <TextReader
                       tokens={lessonTokens}
                       showPinyin={showPinyin}
@@ -4787,53 +4776,62 @@ useEffect(() => {
         )}
 
         {mainTab === 'account' && (
-          <div className="w-full max-w-2xl mx-auto space-y-6 animate-in fade-in slide-in-from-bottom-4">
-            <div className="bg-white rounded-3xl p-6 md:p-8 border border-slate-100 shadow-sm">
-              <div className="flex items-center gap-3 mb-6">
-                <UserIcon className="w-6 h-6 text-emerald-500" />
-                <h2 className="text-xl font-bold text-slate-800">Tài khoản & Sao lưu</h2>
+          <div className="w-full max-w-2xl mx-auto space-y-4 sm:space-y-6 animate-in fade-in slide-in-from-bottom-4">
+            <div className="bg-white rounded-2xl sm:rounded-3xl p-3.5 sm:p-6 md:p-8 border border-slate-100 shadow-sm">
+              <div className="flex items-center gap-2.5 sm:gap-3 mb-3.5 sm:mb-6">
+                <UserIcon className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-500 shrink-0" />
+                <h2 className="text-base sm:text-xl font-bold text-slate-800 truncate">Tài khoản &amp; Sao lưu</h2>
               </div>
               
               {currentUser ? (
-                <div className="space-y-6">
-                  <div className="flex items-center gap-4 bg-slate-50 p-4 rounded-2xl border border-slate-100">
-                    <img src={currentUser.photoURL || ""} alt="Avatar" className="w-12 h-12 rounded-full border-2 border-white shadow-sm" />
+                <div className="space-y-4 sm:space-y-6">
+                  <div className="flex items-center gap-2.5 sm:gap-4 bg-slate-50 p-2.5 sm:p-4 rounded-xl sm:rounded-2xl border border-slate-100">
+                    <img src={currentUser.photoURL || ""} alt="Avatar" className="w-10 h-10 sm:w-12 sm:h-12 rounded-full border-2 border-white shadow-sm shrink-0" />
                     <div className="flex-1 min-w-0">
-                      <div className="font-bold text-slate-800 text-lg truncate">{currentUser.displayName}</div>
-                      <div className="text-slate-500 text-sm truncate">{currentUser.email}</div>
+                      <div className="font-bold text-slate-800 text-sm sm:text-lg truncate">{currentUser.displayName}</div>
+                      <div className="text-slate-500 text-xs sm:text-sm truncate">{currentUser.email}</div>
                     </div>
                     <button 
                       onClick={() => logout()}
-                      className="p-2.5 text-rose-500 hover:bg-rose-50 rounded-xl transition-colors shrink-0"
+                      className="p-2 sm:p-2.5 text-rose-500 hover:bg-rose-50 rounded-xl transition-colors shrink-0 cursor-pointer"
                       title="Đăng xuất"
                     >
-                      <LogOut className="w-5 h-5" />
+                      <LogOut className="w-4 h-4 sm:w-5 sm:h-5" />
                     </button>
                   </div>
 
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between flex-wrap gap-2">
-                      <h3 className="font-semibold text-slate-700 text-sm uppercase tracking-wider">Đồng bộ kiểu Anki (Realtime)</h3>
-                      <span className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border ${
+                  <div className="space-y-3 sm:space-y-4">
+                    <div className="flex flex-col min-[420px]:flex-row min-[420px]:items-center justify-between gap-1.5 sm:gap-2">
+                      <h3 className="font-semibold text-slate-700 text-xs sm:text-sm uppercase tracking-wider">Đồng bộ kiểu Anki</h3>
+                      <span className={`inline-flex items-center self-start min-[420px]:self-auto gap-1.5 text-[11px] sm:text-xs font-semibold px-2.5 py-1 rounded-full border whitespace-nowrap ${
                         realtimeConnected
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                           : 'bg-slate-100 text-slate-500 border-slate-200'
                       }`}>
-                        <Radio className={`w-3.5 h-3.5 ${realtimeConnected ? 'text-emerald-600 animate-pulse' : 'text-slate-400'}`} />
-                        {realtimeConnected ? 'Realtime đang bật (tự cập nhật giữa các máy)' : 'Đang kết nối Realtime...'}
+                        <Radio className={`w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 ${realtimeConnected ? 'text-emerald-600 animate-pulse' : 'text-slate-400'}`} />
+                        <span>
+                          {realtimeConnected ? (
+                            <>
+                              Realtime đang bật
+                              <span className="hidden sm:inline"> (tự cập nhật giữa các máy)</span>
+                            </>
+                          ) : (
+                            'Đang kết nối Realtime...'
+                          )}
+                        </span>
                       </span>
                     </div>
 
                     {(syncStatus === 'conflict' || deferredConflict) && (
-                      <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-3 flex-wrap">
-                        <div className="flex items-start gap-2.5 text-xs sm:text-sm text-amber-800">
+                      <div className="p-3 sm:p-3.5 rounded-xl sm:rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+                        <div className="flex items-start gap-2 text-xs sm:text-sm text-amber-800 leading-snug">
                           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
                           <span>Phát hiện lệch dữ liệu giữa máy này và Cloud. Tự động đẩy đang tạm dừng để tránh ghi đè.</span>
                         </div>
                         <button
                           type="button"
                           onClick={() => setActiveConflict(deferredConflict || activeConflict)}
-                          className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition-colors cursor-pointer shrink-0"
+                          className="w-full sm:w-auto px-3.5 py-2 sm:py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition-colors cursor-pointer shrink-0 text-center"
                         >
                           Chọn bản dữ liệu
                         </button>
@@ -4841,21 +4839,21 @@ useEffect(() => {
                     )}
 
                     {isSyncingNow ? (
-                      <div className="flex flex-col gap-2.5 text-sm font-semibold text-blue-700 bg-blue-50 px-4 py-3.5 rounded-xl border border-blue-200">
-                        <div className="flex items-center justify-between gap-3">
+                      <div className="flex flex-col gap-2 text-xs sm:text-sm font-semibold text-blue-700 bg-blue-50 px-3 sm:px-4 py-3 rounded-xl border border-blue-200">
+                        <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
                             <RefreshCw className="w-4 h-4 animate-spin shrink-0 text-blue-600" />
                             <span className="truncate">
                               {syncStatus === 'pushing' ? 'Đang đẩy dữ liệu lên Cloud...' : 'Đang tải dữ liệu từ Cloud...'}
                             </span>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="px-2 py-0.5 rounded-full text-xs font-extrabold bg-blue-600 text-white tabular-nums">
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full text-[11px] sm:text-xs font-extrabold bg-blue-600 text-white tabular-nums">
                               {syncCompletionPercent}%
                             </span>
                             <button 
                               onClick={handleStopSync}
-                              className="p-1.5 hover:bg-blue-100 rounded-full transition-colors cursor-pointer"
+                              className="p-1 hover:bg-blue-100 rounded-full transition-colors cursor-pointer"
                               title="Dừng đồng bộ"
                             >
                               <X className="w-4 h-4" />
@@ -4863,46 +4861,52 @@ useEffect(() => {
                           </div>
                         </div>
 
-                        <div className="w-full h-2.5 bg-blue-100 rounded-full overflow-hidden">
+                        <div className="w-full h-2 bg-blue-100 rounded-full overflow-hidden">
                           <div
                             className="h-full bg-blue-600 rounded-full transition-all duration-200"
                             style={{ width: `${syncCompletionPercent}%` }}
                           />
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-blue-700/90 font-medium">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] sm:text-xs text-blue-700/90 font-medium">
                           <span className="tabular-nums">
-                            Thời gian đã chạy: <strong>{formatSyncDuration(syncElapsedSec)}</strong>
-                            {syncRemainingEtaSec !== null ? ` • Ước tính còn: ~${formatSyncDuration(syncRemainingEtaSec)}` : ''}
+                            Đã chạy: <strong>{formatSyncDuration(syncElapsedSec)}</strong>
+                            {syncRemainingEtaSec !== null ? ` • Còn ~${formatSyncDuration(syncRemainingEtaSec)}` : ''}
                           </span>
                           <span className="tabular-nums">
-                            Từ vựng: {syncProgress}/{syncWordCount} • Bài học: {syncLessonProgress}/{syncLessonCount}
+                            Từ: {syncProgress}/{syncWordCount} • Bài: {syncLessonProgress}/{syncLessonCount}
                           </span>
                         </div>
                       </div>
                     ) : (
-                      <div className="space-y-2.5">
+                      <div className="space-y-2 sm:space-y-2.5">
                         <button
                           type="button"
                           onClick={handleAnkiSyncNow}
-                          className="w-full flex items-center justify-center gap-2 font-bold transition-colors px-4 py-3 rounded-xl text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm cursor-pointer"
+                          className="w-full flex items-center justify-center gap-2 font-bold transition-colors px-3 sm:px-4 py-2.5 sm:py-3 rounded-xl text-xs sm:text-sm text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm cursor-pointer"
                         >
-                          <GitMerge className="w-5 h-5" /> Đồng bộ ngay (Kiểm tra &amp; Đồng bộ 2 chiều)
+                          <GitMerge className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                          <span>
+                            Đồng bộ ngay <span className="sm:hidden">(2 chiều)</span>
+                            <span className="hidden sm:inline">(Kiểm tra &amp; Đồng bộ 2 chiều)</span>
+                          </span>
                         </button>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
                           <button 
                             type="button"
                             onClick={handlePushToCloud}
-                            className="flex items-center justify-center gap-2 font-semibold transition-colors px-3.5 py-2.5 rounded-xl text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-xs sm:text-sm cursor-pointer" 
+                            className="flex items-center justify-center gap-1.5 font-semibold transition-colors px-2.5 sm:px-3.5 py-2 sm:py-2.5 rounded-xl text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] sm:text-sm cursor-pointer whitespace-nowrap" 
                           >
-                            <Upload className="w-4 h-4" /> Tải lên Cloud (1 chiều)
+                            <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                            <span>Tải lên Cloud<span className="hidden sm:inline"> (1 chiều)</span></span>
                           </button>
                           <button 
                             type="button"
                             onClick={handlePullFromCloud}
-                            className="flex items-center justify-center gap-2 font-semibold transition-colors px-3.5 py-2.5 rounded-xl text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs sm:text-sm cursor-pointer" 
+                            className="flex items-center justify-center gap-1.5 font-semibold transition-colors px-2.5 sm:px-3.5 py-2 sm:py-2.5 rounded-xl text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] sm:text-sm cursor-pointer whitespace-nowrap" 
                           >
-                            <Download className="w-4 h-4" /> Tải về máy (1 chiều)
+                            <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                            <span>Tải về máy<span className="hidden sm:inline"> (1 chiều)</span></span>
                           </button>
                         </div>
                       </div>
@@ -5008,9 +5012,9 @@ useEffect(() => {
                 </div>
               )}
 
-              <div className="mt-6 pt-6 border-t border-slate-100 space-y-3">
-                <h3 className="font-semibold text-slate-700 text-sm uppercase tracking-wider">Sao lưu & Khôi phục bằng File (.json)</h3>
-                <p className="text-xs text-slate-500">Lưu toàn bộ từ vựng, thư mục, trạng thái Đã biết/Chưa biết, tiến độ ôn tập và bài học thành 1 file để chuyển máy hoặc dự phòng khi hết hạn mức Cloud.</p>
+              <div className="mt-4 pt-4 sm:mt-6 sm:pt-6 border-t border-slate-100 space-y-2.5 sm:space-y-3">
+                <h3 className="font-semibold text-slate-700 text-xs sm:text-sm uppercase tracking-wider">Sao lưu &amp; Khôi phục bằng File (.json)</h3>
+                <p className="text-[11px] sm:text-xs text-slate-500 leading-relaxed">Lưu toàn bộ từ vựng, thư mục, trạng thái từ, tiến độ ôn tập và bài học thành 1 file để chuyển máy hoặc dự phòng khi hết hạn mức Cloud.</p>
                 <input
                   ref={backupFileInputRef}
                   type="file"
@@ -5018,20 +5022,22 @@ useEffect(() => {
                   className="hidden"
                   onChange={handleImportJsonBackup}
                 />
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 gap-2 sm:gap-3">
                   <button
                     type="button"
                     onClick={handleExportJsonBackup}
-                    className="flex items-center justify-center gap-2 font-semibold transition-colors px-4 py-2.5 rounded-xl text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 cursor-pointer text-sm"
+                    className="flex items-center justify-center gap-1.5 font-semibold transition-colors px-2.5 sm:px-4 py-2 sm:py-2.5 rounded-xl text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 cursor-pointer text-[11px] sm:text-sm whitespace-nowrap"
                   >
-                    <Download className="w-4 h-4" /> Xuất file sao lưu (.json)
+                    <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                    <span>Xuất file<span className="hidden sm:inline"> sao lưu</span> (.json)</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => backupFileInputRef.current?.click()}
-                    className="flex items-center justify-center gap-2 font-semibold transition-colors px-4 py-2.5 rounded-xl text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 cursor-pointer text-sm"
+                    className="flex items-center justify-center gap-1.5 font-semibold transition-colors px-2.5 sm:px-4 py-2 sm:py-2.5 rounded-xl text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 cursor-pointer text-[11px] sm:text-sm whitespace-nowrap"
                   >
-                    <Upload className="w-4 h-4" /> Khôi phục từ file (.json)
+                    <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                    <span>Khôi phục<span className="hidden sm:inline"> từ file</span> (.json)</span>
                   </button>
                 </div>
                 {hasPreSyncSnapshot && (
@@ -5222,10 +5228,10 @@ useEffect(() => {
               navOpenedByHoverRef.current = false;
               setIsNavVisible(true);
             }}
-            className="pointer-events-auto w-36 sm:w-52 h-5 sm:h-6 cursor-pointer flex items-end justify-center pb-1 group transition-all"
+            className="pointer-events-auto w-[78vw] max-w-[480px] h-5 sm:h-6 px-3 cursor-pointer flex items-end justify-center pb-1 group transition-all"
             title="Di chuột hoặc bấm để hiện thanh điều hướng"
           >
-            <div className="w-28 sm:w-44 h-1 bg-slate-300/80 dark:bg-slate-600/80 rounded-full group-hover:bg-amber-400 group-hover:h-1.5 transition-all shadow-xs" />
+            <div className="w-full h-1 bg-slate-300/80 dark:bg-slate-600/80 rounded-full group-hover:bg-amber-400 group-hover:h-1.5 transition-all shadow-xs" />
           </div>
         </div>
       )}

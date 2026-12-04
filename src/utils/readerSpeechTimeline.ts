@@ -69,7 +69,7 @@ export function buildParagraphSpeechPlan(
   defaultVoiceURI: string,
   knownDurations?: Map<string, number>
 ): { hasDialogue: boolean; segments: SpeechPlanSegment[] } {
-  const plainChineseText = activeTokens.map((t) => t.text).join("");
+  const plainChineseText = (Array.isArray(activeTokens) ? activeTokens : []).map((t) => t?.text || "").join("");
   if (!plainChineseText.trim()) {
     return { hasDialogue: false, segments: [] };
   }

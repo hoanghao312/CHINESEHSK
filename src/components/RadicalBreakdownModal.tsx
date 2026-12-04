@@ -62,8 +62,8 @@ const getBreakdownAndStory = (charData?: CharacterDecomposition | null) => {
     }
 
     if (!breakdownTip || !story) {
-      // Tách theo câu kết thúc (. ! ? 。！？)
-      const sentences = raw.split(/(?<=[.!?。！？])\s+/).filter(Boolean);
+      // Tách theo câu kết thúc (. ! ? 。！？) without regex lookbehind for iOS Safari compatibility
+      const sentences = raw.replace(/([.!?。！？])\s+/g, '$1\n').split('\n').map(s => s.trim()).filter(Boolean);
       if (sentences.length >= 2) {
         if (!breakdownTip) breakdownTip = sentences[0];
         if (!story) story = sentences.slice(1).join(" ");

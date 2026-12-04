@@ -97,7 +97,7 @@ export function computeDialogueTokenMetadata(
     t.text.trim().length > 0 &&
     !isNewlineTok(t);
 
-  const plainText = tokens.map((t) => t.text).join("");
+  const plainText = (Array.isArray(tokens) ? tokens : []).map((t) => t?.text || "").join("");
   const dTurns = parseDialogueTurns(plainText);
   const hasDialogue = dTurns.some((t) => t.gender === "male" || t.gender === "female");
   const dialogueLinePrefixMap = new Map<number, "male" | "female">();
@@ -182,8 +182,13 @@ export function groupTokensIntoSentences(
         allIndices.push(u.index);
       }
     }
-    const firstTokenIndex = allIndices.length > 0 ? Math.min(...allIndices) : 0;
-    const lastTokenIndex = allIndices.length > 0 ? Math.max(...allIndices) : firstTokenIndex;
+    let firstTokenIndex = allIndices.length > 0 ? allIndices[0] : 0;
+    let lastTokenIndex = firstTokenIndex;
+    for (let idxPos = 1; idxPos < allIndices.length; idxPos++) {
+      const val = allIndices[idxPos];
+      if (val < firstTokenIndex) firstTokenIndex = val;
+      if (val > lastTokenIndex) lastTokenIndex = val;
+    }
     groups.push({
       rowIndex: groups.length,
       firstTokenIndex,

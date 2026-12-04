@@ -126,10 +126,14 @@ export default function TextReader({
   const [liveWordLookups, setLiveWordLookups] = useState<Record<string, Partial<Token>>>({});
   const pendingWordLookupsRef = useRef<Set<string>>(new Set());
 
+  const safeCustomDict = customDict && typeof customDict === "object" ? customDict : {};
+  const safeMispronouncedWords = Array.isArray(mispronouncedWords) ? mispronouncedWords : [];
+
   const savedWordsByText = useMemo(() => {
     const map = new Map<string, SavedWord>();
+    if (!Array.isArray(savedWords)) return map;
     for (const w of savedWords) {
-      if (!map.has(w.text)) map.set(w.text, w);
+      if (w?.text && !map.has(w.text)) map.set(w.text, w);
     }
     return map;
   }, [savedWords]);
@@ -851,7 +855,7 @@ export default function TextReader({
     const resolvedToken = mergeTokenWithDictionaries(
       token,
       savedWordsByText.get(token.text),
-      customDict[token.text],
+      safeCustomDict[token.text],
       liveWordLookups[token.text]
     );
 
@@ -926,7 +930,7 @@ export default function TextReader({
     // Nếu từ vẫn chưa có nghĩa tiếng Việt thực sự sau khi đồng bộ từ điển, tự động tra API bổ sung
     const syncedCheck = resolveSyncedWordData(resolvedToken.text, {
       savedWord: savedWordsByText.get(resolvedToken.text),
-      customEntry: customDict[resolvedToken.text],
+      customEntry: safeCustomDict[resolvedToken.text],
       extraEntry: liveWordLookups[resolvedToken.text],
       token: resolvedToken,
     });
@@ -947,7 +951,7 @@ export default function TextReader({
           if (!isMountedRef.current || !data) return;
           const nextSynced = resolveSyncedWordData(resolvedToken.text, {
             savedWord: savedWordsByText.get(resolvedToken.text),
-            customEntry: customDict[resolvedToken.text],
+            customEntry: safeCustomDict[resolvedToken.text],
             extraEntry: data,
             token: resolvedToken,
           });
@@ -1248,8 +1252,9 @@ export default function TextReader({
 
   const unlearnedSavedWordSet = useMemo(() => {
     const set = new Set<string>();
+    if (!Array.isArray(savedWords)) return set;
     for (const w of savedWords) {
-      if (!w.isKnown && !w.isSuspended) set.add(w.text);
+      if (w && w.text && !w.isKnown && !w.isSuspended) set.add(w.text);
     }
     return set;
   }, [savedWords]);
@@ -1258,7 +1263,7 @@ export default function TextReader({
     let currStart = 0;
     const tIndices = tokens.map(t => {
       const s = currStart;
-      currStart += t.text.length;
+      currStart += typeof t?.text === "string" ? t.text.length : 0;
       return s;
     });
 
@@ -1347,11 +1352,11 @@ export default function TextReader({
 
   const tokenPinyinParts = useMemo(() => {
     return tokens.map(token => {
-      if (token.type !== "word") return null;
+      if (!token || token.type !== "word" || typeof token.text !== "string") return null;
       const chars = Array.from(token.text);
       const synced = resolveSyncedWordData(token.text, {
         savedWord: savedWordsByText.get(token.text),
-        customEntry: customDict[token.text],
+        customEntry: safeCustomDict[token.text],
         extraEntry: liveWordLookups[token.text],
         token,
       });
@@ -1366,7 +1371,7 @@ export default function TextReader({
       }
       return { chars, pinyinParts };
     });
-  }, [tokens, savedWordsByText, customDict, liveWordLookups]);
+  }, [tokens, savedWordsByText, safeCustomDict, liveWordLookups]);
 
   const {
     tokenIndices,
@@ -2124,6 +2129,7 @@ export default function TextReader({
               : 'text-[#16b84a] dark:text-green-400';
 
           const renderSingleToken = (token: Token, index: number): React.ReactNode => {
+            if (!token || typeof token.text !== "string") return null;
             if (token.type === "whitespace") {
               if (token.text.includes("\n")) {
                 return <br key={`br-${index}`} />;
@@ -2201,7 +2207,7 @@ export default function TextReader({
             const isInActiveSentence = sentenceInfo !== null;
             const tokenGender = tokenGenderArray[index] || 'other';
             const isSelected = selectedToken?.text === token.text || wordContextMenu?.token.text === token.text;
-            const isMispronounced = token.type === 'word' && mispronouncedWords.some(w => token.text.includes(w) || w.includes(token.text));
+            const isMispronounced = token.type === 'word' && safeMispronouncedWords.some(w => typeof w === 'string' && w.length > 0 && (token.text.includes(w) || w.includes(token.text)));
             const isKaraokeHighlighted = index === highlightedTokenIndex || index === activeSpeakingTokenIndex;
             const isSavedWord = !isSpeakerTag && unlearnedSavedWordSet.has(token.text);
             const activeSpokenColor = getGenderAccentTextClass(tokenGender);
@@ -2406,7 +2412,7 @@ export default function TextReader({
 
           const renderSentenceTranslationBlock = (rowIndex: number, zhText: string) => {
             if (!showSentenceTranslation || !isTranslatableSentenceText(zhText)) return null;
-            const viText = sentenceTranslations[rowIndex];
+            const viText = sentenceTranslations?.[rowIndex];
             if (!viText && !isTranslatingSentences) return null;
             return (
               <div
@@ -2555,7 +2561,7 @@ export default function TextReader({
         const savedMatch = savedWordsByText.get(wordContextMenu.token.text);
         const synced = resolveSyncedWordData(wordContextMenu.token.text, {
           savedWord: savedMatch,
-          customEntry: customDict[wordContextMenu.token.text],
+          customEntry: safeCustomDict[wordContextMenu.token.text],
           extraEntry: liveWordLookups[wordContextMenu.token.text],
           token: wordContextMenu.token,
         });
@@ -2603,7 +2609,7 @@ export default function TextReader({
             const syncedMenuToken = mergeTokenWithDictionaries(
               wordContextMenu.token,
               savedWordsByText.get(wordContextMenu.token.text),
-              customDict[wordContextMenu.token.text],
+              safeCustomDict[wordContextMenu.token.text],
               liveWordLookups[wordContextMenu.token.text]
             );
             return (

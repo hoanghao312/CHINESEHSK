@@ -133,16 +133,40 @@ export const mergeSavedWords = (
     }
 
     const folderResolution = resolveFolderAssignment(a, b);
+    const aStatusTs = Math.max(aMod, aReset);
+    const bStatusTs = Math.max(bMod, bReset);
+    const statusWinner =
+      aStatusTs > bStatusTs
+        ? a
+        : bStatusTs > aStatusTs
+          ? b
+          : a.isSuspended && !b.isSuspended
+            ? a
+            : b.isSuspended && !a.isSuspended
+              ? b
+              : base;
+    const resolvedKnown = Boolean(statusWinner.isKnown);
+    const resolvedSuspended = Boolean(statusWinner.isSuspended);
+    const statusDiffers =
+      Boolean(base.isKnown) !== resolvedKnown ||
+      Boolean(base.isSuspended) !== resolvedSuspended;
+
     const currentBaseFolder = base.folderId ?? null;
-    if (
-      currentBaseFolder === folderResolution.folderId &&
-      base.folderUpdatedAt === folderResolution.folderUpdatedAt
-    ) {
+    const folderDiffers =
+      currentBaseFolder !== folderResolution.folderId ||
+      base.folderUpdatedAt !== folderResolution.folderUpdatedAt;
+
+    if (!folderDiffers && !statusDiffers) {
       return base;
     }
     const merged: SavedWord = {
       ...base,
       folderId: folderResolution.folderId,
+      isKnown: resolvedKnown,
+      isSuspended: resolvedSuspended,
+      ...(Math.max(base.lastModified || 0, statusWinner.lastModified || 0) > 0
+        ? { lastModified: Math.max(base.lastModified || 0, statusWinner.lastModified || 0) }
+        : {}),
     };
     if (folderResolution.folderUpdatedAt !== undefined) {
       merged.folderUpdatedAt = folderResolution.folderUpdatedAt;
@@ -474,6 +498,47 @@ export const hasMeaningfulDatasetContent = (dataset: SyncDatasetPayload): boolea
     Object.keys(dataset.customDict || {}).length > 0 ||
     hasGraves
   );
+};
+
+/**
+ * Migrates legacy "Đã biết" (isKnown: true) words into Anki suspended words (!isKnown && isSuspended).
+ */
+export const migrateKnownWordsToSuspended = (
+  words: SavedWord[],
+  now: number = Date.now()
+): { words: SavedWord[]; changedCount: number } => {
+  if (!Array.isArray(words) || words.length === 0) {
+    return { words: words || [], changedCount: 0 };
+  }
+  let changedCount = 0;
+  const nextWords = words.map((w) => {
+    if (!w?.isKnown) return w;
+    changedCount++;
+    return {
+      ...w,
+      isKnown: false,
+      isSuspended: true,
+      lastModified: Math.max(w.lastModified || 0, now),
+    };
+  });
+  return { words: changedCount > 0 ? nextWords : words, changedCount };
+};
+
+export const migrateDatasetKnownWordsToSuspended = (
+  dataset: SyncDatasetPayload,
+  now: number = Date.now()
+): { dataset: SyncDatasetPayload; changedCount: number } => {
+  const { words, changedCount } = migrateKnownWordsToSuspended(dataset.savedWords || [], now);
+  if (changedCount === 0) {
+    return { dataset, changedCount: 0 };
+  }
+  return {
+    dataset: {
+      ...dataset,
+      savedWords: words,
+    },
+    changedCount,
+  };
 };
 
 /**

@@ -43,8 +43,8 @@ export default function StoryGeneratorModal({
 }: StoryGeneratorModalProps) {
   const [storyFormat, setStoryFormat] = useState<StoryFormat>('dialogue');
   const [storyFilterType, setStoryFilterType] = useState<StoryFilterType>(initialFilterType);
-  const [storyUnknownStart, setStoryUnknownStart] = useState(1);
-  const [storyUnknownEnd, setStoryUnknownEnd] = useState(20);
+  const [storyUnknownStart, setStoryUnknownStart] = useState<string>('1');
+  const [storyUnknownEnd, setStoryUnknownEnd] = useState<string>('20');
   const [storyLength, setStoryLength] = useState(200);
   const [storyCount, setStoryCount] = useState(1);
   const [storyFolderId, setStoryFolderId] = useState<string>(initialFolderId);
@@ -73,6 +73,28 @@ export default function StoryGeneratorModal({
 
   const unknownCount = savedWords.filter((w) => !w.isKnown).length;
   const upperBound = Math.max(1, unknownCount);
+
+  const normalizeRangeValue = (raw: string, fallback: number): number => {
+    const parsed = parseInt(raw, 10);
+    const val = Number.isNaN(parsed) ? fallback : parsed;
+    return Math.max(1, Math.min(val, upperBound));
+  };
+
+  const handleRangeChange = (setter: React.Dispatch<React.SetStateAction<string>>, value: string) => {
+    if (value === '') {
+      setter('');
+      return;
+    }
+    const digitsOnly = value.replace(/\D/g, '');
+    if (digitsOnly === '') {
+      setter('');
+      return;
+    }
+    const parsed = parseInt(digitsOnly, 10);
+    if (!Number.isNaN(parsed)) {
+      setter(String(Math.min(parsed, upperBound)));
+    }
+  };
 
   return (
     <AnimatePresence>
@@ -241,36 +263,29 @@ export default function StoryGeneratorModal({
               {storyFilterType === 'vocab' ? (
                 <div className="flex flex-col gap-4">
                   <div className="flex flex-col gap-2">
-                    <label className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                      Phạm vi từ "Chưa biết" (Có {unknownCount} từ)
-                    </label>
                     <div className="flex items-center gap-2">
                       <span className="text-sm text-slate-500">Từ số</span>
                       <input
                         type="number"
+                        inputMode="numeric"
                         disabled={isGenerating}
                         min={1}
                         max={upperBound}
                         value={storyUnknownStart}
-                        onChange={(e) =>
-                          setStoryUnknownStart(
-                            Math.max(1, Math.min(parseInt(e.target.value, 10) || 1, upperBound))
-                          )
-                        }
+                        onChange={(e) => handleRangeChange(setStoryUnknownStart, e.target.value)}
+                        onBlur={() => setStoryUnknownStart((prev) => String(normalizeRangeValue(prev, 1)))}
                         className="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
                       />
                       <span className="text-sm text-slate-500">đến</span>
                       <input
                         type="number"
+                        inputMode="numeric"
                         disabled={isGenerating}
                         min={1}
                         max={upperBound}
                         value={storyUnknownEnd}
-                        onChange={(e) =>
-                          setStoryUnknownEnd(
-                            Math.max(1, Math.min(parseInt(e.target.value, 10) || 1, upperBound))
-                          )
-                        }
+                        onChange={(e) => handleRangeChange(setStoryUnknownEnd, e.target.value)}
+                        onBlur={() => setStoryUnknownEnd((prev) => String(normalizeRangeValue(prev, Math.min(20, upperBound))))}
                         className="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
                       />
                     </div>
@@ -386,8 +401,8 @@ export default function StoryGeneratorModal({
                     count: storyCount,
                     length: storyLength,
                     filterType: storyFilterType,
-                    unknownStart: storyUnknownStart,
-                    unknownEnd: storyUnknownEnd,
+                    unknownStart: normalizeRangeValue(storyUnknownStart, 1),
+                    unknownEnd: normalizeRangeValue(storyUnknownEnd, Math.min(20, upperBound)),
                     folderId: storyFolderId,
                     topic: storyTopic,
                   })
