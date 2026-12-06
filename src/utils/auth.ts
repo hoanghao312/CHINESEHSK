@@ -1,9 +1,7 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, User } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { signInWithPopup, GoogleAuthProvider, onAuthStateChanged, User } from 'firebase/auth';
+import { app, auth } from '../firebase';
 
-export const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
+export { app, auth };
 const provider = new GoogleAuthProvider();
 
 // Add required Google Workspace scopes

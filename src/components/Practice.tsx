@@ -7,7 +7,7 @@ import {
   Activity
 } from 'lucide-react';
 import { motion, Reorder, AnimatePresence } from 'motion/react';
-import { speakMandarin, cancelSpeech, normalizeAudioMimeType, unlockAudioPlayback } from '../utils/speech';
+import { speakMandarin, prefetchMandarinSpeech, prefetchMandarinQueue, cancelSpeech, normalizeAudioMimeType, unlockAudioPlayback } from '../utils/speech';
 import AudacityAudioPlayer from './AudacityAudioPlayer';
 import { GrammarAnalysisView } from './GrammarAnalysisView';
 
@@ -163,7 +163,38 @@ export default function Practice({
 
   useEffect(() => {
     savedWordsRef.current = savedWords;
-  }, [savedWords]);
+    if (savedWords.length > 0) {
+      return prefetchMandarinQueue(
+        savedWords.map((w) => w.text),
+        currentVoice,
+        60
+      );
+    }
+  }, [savedWords, currentVoice]);
+
+  useEffect(() => {
+    if (orderingExercises.length === 0) return;
+    const priorityTexts: string[] = [];
+    const currentEx = orderingExercises[Math.min(orderingIndex, orderingExercises.length - 1)];
+    const pushExerciseTexts = (ex?: OrderingExercise) => {
+      if (!ex) return;
+      if (Array.isArray(ex.shuffledWords)) {
+        for (const raw of ex.shuffledWords) {
+          const w = typeof raw === 'string' ? raw : (raw as any)?.text;
+          if (w) priorityTexts.push(w);
+        }
+      }
+      if (ex.correctOption) priorityTexts.push(ex.correctOption);
+      if (ex.correctSentence) priorityTexts.push(ex.correctSentence);
+    };
+    pushExerciseTexts(currentEx);
+    orderingExercises.forEach((ex) => {
+      if (ex !== currentEx) pushExerciseTexts(ex);
+    });
+    if (priorityTexts.length > 0) {
+      return prefetchMandarinQueue(priorityTexts, currentVoice, 120);
+    }
+  }, [orderingExercises, orderingIndex, currentVoice]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -1026,7 +1057,11 @@ export default function Practice({
             </span>
             <button
               type="button"
-              onClick={() => speakMandarin(word.text, 0.9, undefined, currentVoice)}
+              onMouseEnter={() => prefetchMandarinSpeech(word.text, currentVoice)}
+              onPointerDown={() => {
+                unlockAudioPlayback();
+                speakMandarin(word.text, 0.9, undefined, currentVoice);
+              }}
               className="p-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-blue-400 transition-all cursor-pointer shadow-2xs active:scale-90"
               title="Nghe phát âm từ này"
             >
@@ -2405,10 +2440,12 @@ export default function Practice({
                                     value={item}
                                     dragListener={!isQChecked}
                                     className="relative"
+                                    onMouseEnter={() => prefetchMandarinSpeech(item.text, currentVoice)}
                                     onPointerDown={(e) => {
                                       e.currentTarget.dataset.startX = e.clientX.toString();
                                       e.currentTarget.dataset.startY = e.clientY.toString();
-                                      speakMandarin(item.text, 0.9, undefined, undefined, undefined, true);
+                                      unlockAudioPlayback();
+                                      speakMandarin(item.text, 0.9, undefined, currentVoice, undefined, false);
                                     }}
                                     onPointerUp={(e) => {
                                       const startX = parseFloat(e.currentTarget.dataset.startX || '0');
@@ -2454,9 +2491,13 @@ export default function Practice({
                                   <button
                                     key={`bank-${safeIdx}-${wordIdx}`}
                                     type="button"
+                                    onMouseEnter={() => {
+                                      if (!isQChecked && !isUsed) prefetchMandarinSpeech(word, currentVoice);
+                                    }}
                                     onPointerDown={() => {
                                       if (!isQChecked && !isUsed) {
-                                        speakMandarin(word, 0.9, undefined, undefined, undefined, true);
+                                        unlockAudioPlayback();
+                                        speakMandarin(word, 0.9, undefined, currentVoice, undefined, false);
                                       }
                                     }}
                                     onClick={() => {

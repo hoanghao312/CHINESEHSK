@@ -53,6 +53,13 @@ import { getPartOfSpeechTextColor, getHskTextColor } from '../utils/wordTypeColo
 import WordInfoPopover from './WordInfoPopover';
 import { isValidTranslation, resolveSyncedWordData } from '../utils/wordDataSync';
 import YouglishModal from './YouglishModal';
+import { PronunciationResultCard } from './PronunciationResultCard';
+import {
+  analyzeRecordedAudioBlob,
+  createChineseSpeechRecognizer,
+  SpeechRecognizerController,
+  WordPronunciationScore,
+} from '../utils/pronunciationRecorder';
 import GoogleImagesModal from './GoogleImagesModal';
 import RadicalBreakdownModal from './RadicalBreakdownModal';
 
@@ -219,8 +226,12 @@ export default function AudacityAudioPlayer({
   const [contextMimeType, setContextMimeType] = useState<string>('audio/webm');
   const [contextScore, setContextScore] = useState<number | null>(null);
   const [contextFeedback, setContextFeedback] = useState<string | null>(null);
+  const [contextScoreExplanation, setContextScoreExplanation] = useState<string | null>(null);
+  const [contextScoringSource, setContextScoringSource] = useState<string | null>(null);
+  const [contextWordScores, setContextWordScores] = useState<WordPronunciationScore[]>([]);
   const [contextMispronounced, setContextMispronounced] = useState<string[]>([]);
   const [contextErrorReasons, setContextErrorReasons] = useState<Record<string, string>>({});
+  const contextRecognizerRef = useRef<SpeechRecognizerController | null>(null);
   const contextMispronouncedRef = useRef<string[]>([]);
   contextMispronouncedRef.current = contextMispronounced;
   const [isContextEvaluating, setIsContextEvaluating] = useState(false);
@@ -549,10 +560,13 @@ export default function AudacityAudioPlayer({
         };
 
         mediaRecorder.onstop = async () => {
+          const capturedTranscript = contextRecognizerRef.current?.stop() || '';
+          contextRecognizerRef.current = null;
           if (!isMountedRef.current || contextEvalSessionRef.current !== sessionId) return;
           const audioBlob = new Blob(contextAudioChunksRef.current, { type: mediaRecorder.mimeType });
           const url = URL.createObjectURL(audioBlob);
           setContextAudioUrl(url);
+          const acousticHintsPromise = analyzeRecordedAudioBlob(audioBlob, textToPractice);
 
           const reader = new FileReader();
           reader.readAsDataURL(audioBlob);
@@ -565,12 +579,16 @@ export default function AudacityAudioPlayer({
               setIsContextEvaluating(true);
               setContextScore(null);
               setContextFeedback(null);
+              setContextScoreExplanation(null);
+              setContextScoringSource(null);
+              setContextWordScores([]);
               setContextMispronounced([]);
               setContextErrorReasons({});
               const controller = new AbortController();
               contextEvalAbortRef.current?.abort();
               contextEvalAbortRef.current = controller;
               try {
+                const acousticHints = await acousticHintsPromise;
                 const res = await fetch('/api/evaluate-pronunciation', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
@@ -578,7 +596,9 @@ export default function AudacityAudioPlayer({
                   body: JSON.stringify({
                     audioBase64: base64data,
                     mimeType: mediaRecorder.mimeType,
-                    text: textToPractice
+                    text: textToPractice,
+                    recognizedText: capturedTranscript || undefined,
+                    acousticHints: acousticHints || undefined,
                   })
                 });
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -589,6 +609,9 @@ export default function AudacityAudioPlayer({
                 if (data.score !== undefined) {
                   setContextScore(data.score);
                   setContextFeedback(data.feedback);
+                  setContextScoreExplanation(data.scoreExplanation || null);
+                  setContextScoringSource(data.scoringSource || null);
+                  setContextWordScores(Array.isArray(data.wordScores) ? data.wordScores : []);
                   setContextMispronounced(data.mispronounced || []);
                   setContextErrorReasons(data.errorReasons || {});
                 }
@@ -605,11 +628,17 @@ export default function AudacityAudioPlayer({
           };
         };
 
+        const recCtrl = createChineseSpeechRecognizer();
+        contextRecognizerRef.current = recCtrl;
+        recCtrl.start();
         mediaRecorder.start();
         setIsContextRecording(true);
         setIsContextEvaluating(false);
         setContextScore(null);
         setContextFeedback(null);
+        setContextScoreExplanation(null);
+        setContextScoringSource(null);
+        setContextWordScores([]);
         setContextAudioUrl(null);
         setContextAudioBase64(null);
         setContextMispronounced([]);
@@ -8629,44 +8658,25 @@ export default function AudacityAudioPlayer({
           )}
 
           {contextScore !== null && (
-            <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700/60">
-              <div className="flex items-center gap-2 flex-wrap">
-                <div className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                  contextScore >= 80 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' :
-                  contextScore >= 50 ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300' :
-                  'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
-                }`}>
-                  {Math.round(contextScore)}/100
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const textToAnalyze = wordContextMenu?.token?.text || '';
-                    handleAnalyzeContextErrors(textToAnalyze);
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 dark:bg-indigo-900/40 dark:text-indigo-300 dark:border-indigo-700/60 transition cursor-pointer"
-                  title="Trợ lý AI phân tích lỗi phát âm và gợi ý luyện tập"
-                >
-                  <Sparkles className="w-3 h-3" />
-                  Phân tích lỗi
-                </button>
-                {contextFeedback && (
-                  <span className="text-[11px] text-slate-600 dark:text-slate-300 truncate max-w-[150px]">
-                    {contextFeedback}
-                  </span>
-                )}
-              </div>
-              {contextAudioUrl && (
-                <button
-                  onClick={handleTogglePlayContextAudio}
-                  className="p-1.5 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-900/40 dark:text-blue-300 transition shrink-0"
-                  title="Nghe lại"
-                >
-                  {isContextPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                </button>
-              )}
-            </div>
+            <PronunciationResultCard
+              text={wordContextMenu?.token?.text || ''}
+              score={contextScore}
+              feedback={contextFeedback}
+              scoreExplanation={contextScoreExplanation}
+              scoringSource={contextScoringSource}
+              wordScores={contextWordScores}
+              mispronounced={contextMispronounced}
+              errorReasons={contextErrorReasons}
+              recordedAudioUrl={contextAudioUrl}
+              isPlayingRecord={isContextPlaying}
+              onTogglePlayRecord={handleTogglePlayContextAudio}
+              onAnalyzeErrors={(e) => {
+                e?.stopPropagation();
+                const textToAnalyze = wordContextMenu?.token?.text || '';
+                handleAnalyzeContextErrors(textToAnalyze);
+              }}
+              compact
+            />
           )}
         </div>
       )}

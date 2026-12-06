@@ -408,7 +408,7 @@ export default function SavedLessonsList({
                         </div>
                       ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-                          {displayedLessons.map(lesson => (
+                          {displayedLessons.map((lesson, idx) => (
                             <div 
                               key={lesson.id}
                               className="group flex flex-col p-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl hover:border-blue-300 dark:hover:border-blue-600 hover:shadow-sm transition-all cursor-pointer relative"
@@ -458,7 +458,10 @@ export default function SavedLessonsList({
                                   <X className="w-4 h-4" />
                                 </button>
                               </div>
-                              <div className="flex items-start gap-3 mb-2 pr-16">
+                              <div className="flex items-start gap-2.5 mb-2 pr-16">
+                                <span className="w-6 h-6 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold flex items-center justify-center shrink-0 mt-1.5">
+                                  {idx + 1}
+                                </span>
                                 <div className="p-2.5 bg-rose-50 dark:bg-rose-500/10 text-rose-500 rounded-xl shrink-0">
                                   <FileText className="w-5 h-5" />
                                 </div>

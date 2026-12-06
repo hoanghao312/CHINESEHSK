@@ -4,12 +4,19 @@ import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from "re
 import { Token, SavedWord } from "../types";
 import { Sparkles, MessageCircleCode, Volume2, Repeat, Play, Pause, Mic, Square, Loader2, Languages, BookOpen, Layers, Heart, Check, X, Video, Image as ImageIcon, Star, ArrowUp, ArrowDown } from "lucide-react";
 import Markdown from 'react-markdown';
-import { speakMandarin, prefetchMandarinSpeech, cancelSpeech, parseDialogueTurns } from "../utils/speech";
+import { speakMandarin, prefetchMandarinSpeech, prefetchMandarinQueue, unlockAudioPlayback, cancelSpeech, parseDialogueTurns } from "../utils/speech";
 import { getHskLevel } from "../utils/hskLookup";
 import YouglishModal from "./YouglishModal";
 import GoogleImagesModal from "./GoogleImagesModal";
 import WordInfoPopover from "./WordInfoPopover";
 import { GrammarAnalysisView } from "./GrammarAnalysisView";
+import { PronunciationResultCard } from "./PronunciationResultCard";
+import {
+  analyzeRecordedAudioBlob,
+  createChineseSpeechRecognizer,
+  SpeechRecognizerController,
+  WordPronunciationScore,
+} from "../utils/pronunciationRecorder";
 import { getPartOfSpeechTextColor, getHskTextColor } from "../utils/wordTypeColors";
 import { isValidPinyin, mergeTokenWithDictionaries, resolveSyncedWordData } from "../utils/wordDataSync";
 import {
@@ -155,8 +162,13 @@ export default function TextReader({
   const [contextMimeType, setContextMimeType] = useState<string>("audio/webm");
   const [contextScore, setContextScore] = useState<number | null>(null);
   const [contextFeedback, setContextFeedback] = useState<string | null>(null);
+  const [contextScoreExplanation, setContextScoreExplanation] = useState<string | null>(null);
+  const [contextScoringSource, setContextScoringSource] = useState<string | null>(null);
+  const [contextWordScores, setContextWordScores] = useState<WordPronunciationScore[]>([]);
+  const [contextRecognizedText, setContextRecognizedText] = useState<string>("");
   const [contextMispronounced, setContextMispronounced] = useState<string[]>([]);
   const [contextErrorReasons, setContextErrorReasons] = useState<Record<string, string>>({});
+  const contextRecognizerRef = useRef<SpeechRecognizerController | null>(null);
   const [isContextEvaluating, setIsContextEvaluating] = useState(false);
   const [isContextPlaying, setIsContextPlaying] = useState(false);
   const [isAnalyzingContextErrors, setIsAnalyzingContextErrors] = useState(false);
@@ -196,8 +208,13 @@ export default function TextReader({
   const [isSelectionRecording, setIsSelectionRecording] = useState(false);
   const [selectionScore, setSelectionScore] = useState<number | null>(null);
   const [selectionFeedback, setSelectionFeedback] = useState<string | null>(null);
+  const [selectionScoreExplanation, setSelectionScoreExplanation] = useState<string | null>(null);
+  const [selectionScoringSource, setSelectionScoringSource] = useState<string | null>(null);
+  const [selectionWordScores, setSelectionWordScores] = useState<WordPronunciationScore[]>([]);
+  const [selectionRecognizedText, setSelectionRecognizedText] = useState<string>("");
   const [selectionMispronounced, setSelectionMispronounced] = useState<string[]>([]);
   const [selectionErrorReasons, setSelectionErrorReasons] = useState<Record<string, string>>({});
+  const selectionRecognizerRef = useRef<SpeechRecognizerController | null>(null);
   const [selectionAudioBase64, setSelectionAudioBase64] = useState<string | null>(null);
   const [selectionMimeType, setSelectionMimeType] = useState<string>("audio/webm");
   const [isSelectionEvaluating, setIsSelectionEvaluating] = useState(false);
@@ -305,10 +322,13 @@ export default function TextReader({
         };
 
         mediaRecorder.onstop = async () => {
+          const capturedTranscript = selectionRecognizerRef.current?.stop() || "";
+          selectionRecognizerRef.current = null;
           if (!isMountedRef.current || selectionSessionRef.current !== reqSession) return;
           const audioBlob = new Blob(selectionAudioChunksRef.current, { type: mediaRecorder.mimeType });
           const url = URL.createObjectURL(audioBlob);
           setRecordedAudioUrl(url);
+          const acousticHintsPromise = analyzeRecordedAudioBlob(audioBlob, targetText);
           
           const reader = new FileReader();
           reader.readAsDataURL(audioBlob);
@@ -321,19 +341,26 @@ export default function TextReader({
               setIsSelectionEvaluating(true);
               setSelectionScore(null);
               setSelectionFeedback(null);
+              setSelectionScoreExplanation(null);
+              setSelectionScoringSource(null);
+              setSelectionWordScores([]);
+              setSelectionRecognizedText(capturedTranscript);
               setSelectionMispronounced([]);
               setSelectionErrorReasons({});
               setSelectionErrorAnalysisResult(null);
               const controller = new AbortController();
               selectionEvalAbortRef.current = controller;
               try {
+                const acousticHints = await acousticHintsPromise;
                 const res = await fetch("/api/evaluate-pronunciation", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
                     audioBase64: base64data,
                     mimeType: mediaRecorder.mimeType,
-                    text: targetText
+                    text: targetText,
+                    recognizedText: capturedTranscript || undefined,
+                    acousticHints: acousticHints || undefined,
                   }),
                   signal: controller.signal
                 });
@@ -341,6 +368,9 @@ export default function TextReader({
                 if (!controller.signal.aborted && isMountedRef.current && selectionSessionRef.current === reqSession && data.score !== undefined) {
                   setSelectionScore(data.score);
                   setSelectionFeedback(data.feedback);
+                  setSelectionScoreExplanation(data.scoreExplanation || null);
+                  setSelectionScoringSource(data.scoringSource || null);
+                  setSelectionWordScores(Array.isArray(data.wordScores) ? data.wordScores : []);
                   setSelectionMispronounced(data.mispronounced || []);
                   setSelectionErrorReasons(data.errorReasons || {});
                 }
@@ -357,12 +387,19 @@ export default function TextReader({
           };
         };
 
+        const recCtrl = createChineseSpeechRecognizer();
+        selectionRecognizerRef.current = recCtrl;
+        recCtrl.start();
         mediaRecorder.start();
         setIsSelectionRecording(true);
         setRecordedAudioUrl(null);
         setSelectionAudioBase64(null);
         setSelectionScore(null);
         setSelectionFeedback(null);
+        setSelectionScoreExplanation(null);
+        setSelectionScoringSource(null);
+        setSelectionWordScores([]);
+        setSelectionRecognizedText("");
         setSelectionMispronounced([]);
         setSelectionErrorReasons({});
         setSelectionErrorAnalysisResult(null);
@@ -392,7 +429,9 @@ export default function TextReader({
           audioBase64: selectionAudioBase64,
           mimeType: selectionMimeType,
           text: selectedText,
+          recognizedText: selectionRecognizedText || undefined,
           score: selectionScore,
+          wordScores: selectionWordScores,
           mispronounced: selectionMispronounced,
           errorReasons: selectionErrorReasons
         }),
@@ -730,6 +769,15 @@ export default function TextReader({
   };
 
   useEffect(() => {
+    const words = tokens
+      .filter((t) => (t.type === "word" || /[\u4e00-\u9fa5]/.test(t.text)) && t.text.trim())
+      .map((t) => t.text.trim());
+    if (words.length > 0) {
+      return prefetchMandarinQueue(words, undefined, 90);
+    }
+  }, [tokens]);
+
+  useEffect(() => {
      if (!selectedText) {
          if (isSelectionSpeakingRef.current) {
             cancelSpeech();
@@ -1005,10 +1053,13 @@ export default function TextReader({
         };
 
         mediaRecorder.onstop = async () => {
+          const capturedTranscript = contextRecognizerRef.current?.stop() || "";
+          contextRecognizerRef.current = null;
           if (!isMountedRef.current || contextWordSessionRef.current !== reqSession) return;
           const audioBlob = new Blob(contextAudioChunksRef.current, { type: mediaRecorder.mimeType });
           const url = URL.createObjectURL(audioBlob);
           setContextAudioUrl(url);
+          const acousticHintsPromise = analyzeRecordedAudioBlob(audioBlob, textToPractice);
 
           const reader = new FileReader();
           reader.readAsDataURL(audioBlob);
@@ -1021,19 +1072,26 @@ export default function TextReader({
               setIsContextEvaluating(true);
               setContextScore(null);
               setContextFeedback(null);
+              setContextScoreExplanation(null);
+              setContextScoringSource(null);
+              setContextWordScores([]);
+              setContextRecognizedText(capturedTranscript);
               setContextMispronounced([]);
               setContextErrorReasons({});
               setContextErrorAnalysisResult(null);
               const controller = new AbortController();
               contextEvalAbortRef.current = controller;
               try {
+                const acousticHints = await acousticHintsPromise;
                 const res = await fetch("/api/evaluate-pronunciation", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
                     audioBase64: base64data,
                     mimeType: mediaRecorder.mimeType,
-                    text: textToPractice
+                    text: textToPractice,
+                    recognizedText: capturedTranscript || undefined,
+                    acousticHints: acousticHints || undefined,
                   }),
                   signal: controller.signal
                 });
@@ -1041,6 +1099,9 @@ export default function TextReader({
                 if (!controller.signal.aborted && isMountedRef.current && contextWordSessionRef.current === reqSession && data.score !== undefined) {
                   setContextScore(data.score);
                   setContextFeedback(data.feedback);
+                  setContextScoreExplanation(data.scoreExplanation || null);
+                  setContextScoringSource(data.scoringSource || null);
+                  setContextWordScores(Array.isArray(data.wordScores) ? data.wordScores : []);
                   setContextMispronounced(data.mispronounced || []);
                   setContextErrorReasons(data.errorReasons || {});
                 }
@@ -1057,10 +1118,17 @@ export default function TextReader({
           };
         };
 
+        const recCtrl = createChineseSpeechRecognizer();
+        contextRecognizerRef.current = recCtrl;
+        recCtrl.start();
         mediaRecorder.start();
         setIsContextRecording(true);
         setContextScore(null);
         setContextFeedback(null);
+        setContextScoreExplanation(null);
+        setContextScoringSource(null);
+        setContextWordScores([]);
+        setContextRecognizedText("");
         setContextAudioUrl(null);
         setContextAudioBase64(null);
         setContextMispronounced([]);
@@ -1092,7 +1160,9 @@ export default function TextReader({
           audioBase64: contextAudioBase64,
           mimeType: contextMimeType,
           text: textToAnalyze,
+          recognizedText: contextRecognizedText || undefined,
           score: contextScore,
+          wordScores: contextWordScores,
           mispronounced: contextMispronounced,
           errorReasons: contextErrorReasons
         }),
@@ -2011,108 +2081,24 @@ export default function TextReader({
               Đang chấm điểm...
             </div>
           )}
-          {selectionScore !== null && (
-            <div className="bg-white dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800 w-full max-w-[300px] shadow-sm">
-              <div className="p-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/60 flex flex-col items-center justify-center">
-                <div className="flex items-center justify-center gap-2 flex-wrap relative">
-                  <div className={`px-3.5 py-1 rounded-full text-base font-bold ${selectionScore >= 80 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : selectionScore >= 50 ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300' : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'}`}>
-                    {Math.round(selectionScore)}<span className="text-xs font-semibold opacity-60">/100</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleAnalyzeSelectionErrors}
-                    disabled={isAnalyzingSelectionErrors}
-                    onMouseUp={(e) => e.stopPropagation()}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800/60 transition cursor-pointer disabled:opacity-60"
-                    title="Trợ lý AI phân tích lỗi phát âm và gợi ý luyện tập"
-                  >
-                    {isAnalyzingSelectionErrors ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                    <span>{isAnalyzingSelectionErrors ? "Đang phân tích..." : "Phân tích lỗi"}</span>
-                  </button>
-                  {recordedAudioUrl && (
-                    <button 
-                      onClick={togglePlayRecord}
-                      onMouseUp={(e) => e.stopPropagation()}
-                      onMouseDown={(e) => e.stopPropagation()}
-                      className="p-2 rounded-full bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors border border-blue-100 dark:border-blue-800/60"
-                      title="Nghe lại bản ghi âm"
-                    >
-                      {isPlayingRecord ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                    </button>
-                  )}
-                </div>
-                {selectionFeedback && (
-                  <p className="text-[13px] text-slate-600 dark:text-slate-300 mt-2 text-center font-medium leading-relaxed px-1">
-                    {selectionFeedback}
-                  </p>
-                )}
-              </div>
-              <div className="p-3 bg-white dark:bg-slate-900">
-                {selectedText && (
-                  <div className="flex flex-wrap justify-center gap-x-2 gap-y-2">
-                    {(() => {
-                      const chars = Array.from(selectedText);
-                      const hanziOnly = chars.filter(c => /[\u4e00-\u9fa5]/.test(c)).join('');
-                      let hanziPinyins: string[] = [];
-                      if (hanziOnly) {
-                        try {
-                          hanziPinyins = pinyin(hanziOnly, { type: 'array' });
-                        } catch {
-                          hanziPinyins = [];
-                        }
-                      }
-                      let hanziIdx = 0;
-                      return chars.map((char, i) => {
-                        const isHanzi = /[\u4e00-\u9fa5]/.test(char);
-                        const isPunctuation = /[.,!?;:\s\n\r\t，。！？、：；（）《》“”‘’]/.test(char);
-                        const charPy = isHanzi ? (hanziPinyins[hanziIdx++] || '') : '';
-                        const isMispronounced = isHanzi && selectionMispronounced.some((w) => w.includes(char) || char.includes(w));
-                        return (
-                          <div key={i} className="flex flex-col items-center">
-                            {!isPunctuation && charPy && <span className="text-[13px] text-[#0066FF] dark:text-[#60a5fa] mb-0.5 font-medium select-none">{charPy}</span>}
-                            <span className={`text-lg ${isPunctuation ? 'text-slate-300 dark:text-slate-600' : isMispronounced ? 'text-red-500 dark:text-red-400 font-bold' : 'text-emerald-500 dark:text-emerald-400 font-medium'}`}>{char}</span>
-                          </div>
-                        );
-                      });
-                    })()}
-                  </div>
-                )}
-                {selectionErrorAnalysisResult && (
-                  <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-left space-y-2 max-h-52 overflow-y-auto">
-                    <div className="text-[11.5px] text-indigo-700 dark:text-indigo-300 font-semibold leading-snug">
-                      💡 {selectionErrorAnalysisResult.summary}
-                    </div>
-                    {selectionErrorAnalysisResult.errors.map((err, idx) => (
-                      <div key={idx} className="p-2 rounded-lg bg-red-50/70 dark:bg-red-950/30 border border-red-100 dark:border-red-900/50 text-[11px] space-y-1">
-                        <div className="font-bold text-red-700 dark:text-red-400 flex items-center justify-between">
-                          <span>{err.char} ({err.pinyin}) — {err.errorType}</span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              speakMandarin(err.char, 0.8);
-                            }}
-                            className="text-blue-600 dark:text-blue-400 hover:underline font-semibold"
-                          >
-                            🔊 Nghe
-                          </button>
-                        </div>
-                        <div className="text-slate-700 dark:text-slate-300">• Lỗi: {err.issue}</div>
-                        <div className="text-emerald-800 dark:text-emerald-300 font-medium">🎯 Gợi ý: {err.practiceTip}</div>
-                      </div>
-                    ))}
-                    {selectionErrorAnalysisResult.generalTips?.length > 0 && (
-                      <div className="p-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-100 dark:border-emerald-900/50 text-[11px] space-y-1">
-                        <div className="font-bold text-emerald-700 dark:text-emerald-300">✨ Mẹo luyện chung:</div>
-                        {selectionErrorAnalysisResult.generalTips.map((tip, idx) => (
-                          <div key={idx} className="text-slate-700 dark:text-slate-300">• {tip}</div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+          {selectionScore !== null && selectedText && (
+            <div className="border-t border-slate-100 dark:border-slate-800">
+              <PronunciationResultCard
+                text={selectedText}
+                score={selectionScore}
+                feedback={selectionFeedback}
+                scoreExplanation={selectionScoreExplanation}
+                scoringSource={selectionScoringSource}
+                wordScores={selectionWordScores}
+                mispronounced={selectionMispronounced}
+                errorReasons={selectionErrorReasons}
+                recordedAudioUrl={recordedAudioUrl}
+                isPlayingRecord={isPlayingRecord}
+                onTogglePlayRecord={togglePlayRecord}
+                isAnalyzingErrors={isAnalyzingSelectionErrors}
+                onAnalyzeErrors={handleAnalyzeSelectionErrors}
+                errorAnalysisResult={selectionErrorAnalysisResult}
+              />
             </div>
           )}
         </div>
@@ -2253,6 +2239,17 @@ export default function TextReader({
                 key={`word-${index}`}
                 data-sent-idx={isInActiveSentence ? index : undefined}
                 data-sent-start={sentenceStartMap.get(index)}
+                onMouseEnter={() => {
+                  if (token.type === "word" || /[\u4e00-\u9fa5]/.test(token.text)) {
+                    prefetchMandarinSpeech(token.text);
+                  }
+                }}
+                onPointerDown={() => {
+                  unlockAudioPlayback();
+                  if (token.type === "word" || /[\u4e00-\u9fa5]/.test(token.text)) {
+                    prefetchMandarinSpeech(token.text);
+                  }
+                }}
                 onTouchStart={(e) => {
                   if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
                   longPressTriggeredRef.current = false;
@@ -2749,80 +2746,26 @@ export default function TextReader({
           )}
 
           {contextScore !== null && (
-            <div className="flex flex-col gap-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700/60">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <div className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                    contextScore >= 80 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' :
-                    contextScore >= 50 ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300' :
-                    'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
-                  }`}>
-                    {Math.round(contextScore)}/100
-                  </div>
-                  <button
-                    type="button"
-                    disabled={isAnalyzingContextErrors}
-                    onClick={(e) => {
-                      const textToAnalyze = wordContextMenu?.token?.text || "";
-                      handleAnalyzeContextErrors(textToAnalyze, e);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 dark:bg-indigo-900/40 dark:text-indigo-300 dark:border-indigo-700/60 transition cursor-pointer disabled:opacity-60"
-                    title="Trợ lý AI phân tích lỗi phát âm và gợi ý luyện tập"
-                  >
-                    {isAnalyzingContextErrors ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
-                    <span>{isAnalyzingContextErrors ? "Đang phân tích..." : "Phân tích lỗi"}</span>
-                  </button>
-                  {contextFeedback && (
-                    <span className="text-[11px] text-slate-600 dark:text-slate-300 truncate max-w-[150px]">
-                      {contextFeedback}
-                    </span>
-                  )}
-                </div>
-                {contextAudioUrl && (
-                  <button
-                    onClick={handleTogglePlayContextAudio}
-                    className="p-1.5 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-900/40 dark:text-blue-300 transition shrink-0"
-                    title="Nghe lại"
-                  >
-                    {isContextPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                  </button>
-                )}
-              </div>
-              {contextErrorAnalysisResult && (
-                <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700 text-left space-y-1.5 max-h-48 overflow-y-auto">
-                  <div className="text-[11px] text-indigo-700 dark:text-indigo-300 font-semibold">
-                    💡 {contextErrorAnalysisResult.summary}
-                  </div>
-                  {contextErrorAnalysisResult.errors.map((err, idx) => (
-                    <div key={idx} className="p-2 rounded-lg bg-white dark:bg-slate-800 border border-red-100 dark:border-red-900/50 text-[11px] space-y-1">
-                      <div className="font-bold text-red-600 dark:text-red-400 flex items-center justify-between">
-                        <span>{err.char} ({err.pinyin}) — {err.errorType}</span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            speakMandarin(err.char, 0.8);
-                          }}
-                          className="text-blue-600 hover:underline font-semibold"
-                        >
-                          🔊 Nghe
-                        </button>
-                      </div>
-                      <div className="text-slate-700 dark:text-slate-300">• Lỗi: {err.issue}</div>
-                      <div className="text-emerald-700 dark:text-emerald-300 font-medium">🎯 Gợi ý: {err.practiceTip}</div>
-                    </div>
-                  ))}
-                  {contextErrorAnalysisResult.generalTips?.length > 0 && (
-                    <div className="p-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-100 dark:border-emerald-900/50 text-[11px] space-y-1">
-                      <div className="font-bold text-emerald-700 dark:text-emerald-300">✨ Mẹo luyện chung:</div>
-                      {contextErrorAnalysisResult.generalTips.map((tip, idx) => (
-                        <div key={idx} className="text-slate-700 dark:text-slate-300">• {tip}</div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+            <PronunciationResultCard
+              text={wordContextMenu?.token?.text || ""}
+              score={contextScore}
+              feedback={contextFeedback}
+              scoreExplanation={contextScoreExplanation}
+              scoringSource={contextScoringSource}
+              wordScores={contextWordScores}
+              mispronounced={contextMispronounced}
+              errorReasons={contextErrorReasons}
+              recordedAudioUrl={contextAudioUrl}
+              isPlayingRecord={isContextPlaying}
+              onTogglePlayRecord={handleTogglePlayContextAudio}
+              isAnalyzingErrors={isAnalyzingContextErrors}
+              onAnalyzeErrors={(e) => {
+                const textToAnalyze = wordContextMenu?.token?.text || "";
+                void handleAnalyzeContextErrors(textToAnalyze, e);
+              }}
+              errorAnalysisResult={contextErrorAnalysisResult}
+              compact
+            />
           )}
         </div>
       )}
@@ -2859,13 +2802,9 @@ export default function TextReader({
             aria-label="Lên đoạn văn đầu tiên"
             title="Lên đoạn văn đầu tiên"
             className={`pointer-events-auto w-9 h-9 rounded-full flex items-center justify-center border shadow-md backdrop-blur-xs transition-all duration-150 ${
-              readingTheme === 'dark'
-                ? 'bg-slate-800/90 hover:bg-slate-700 text-slate-100 border-slate-600/80'
-                : 'bg-slate-900/85 hover:bg-slate-900 text-white border-slate-700/60'
-            } ${
               scrollNavState.canScrollUp
-                ? 'cursor-pointer hover:scale-105 active:scale-95 opacity-95'
-                : 'opacity-30 cursor-not-allowed'
+                ? 'bg-blue-600/90 hover:bg-blue-700 text-white border-blue-500/80 cursor-pointer hover:scale-105 active:scale-95'
+                : 'bg-blue-200/85 text-blue-600 border-blue-300/80 cursor-not-allowed'
             }`}
           >
             <ArrowUp className="w-4 h-4" />
@@ -2878,13 +2817,9 @@ export default function TextReader({
             aria-label="Xuống cuối đoạn văn"
             title="Xuống cuối đoạn văn"
             className={`pointer-events-auto w-9 h-9 rounded-full flex items-center justify-center border shadow-md backdrop-blur-xs transition-all duration-150 ${
-              readingTheme === 'dark'
-                ? 'bg-slate-800/90 hover:bg-slate-700 text-slate-100 border-slate-600/80'
-                : 'bg-slate-900/85 hover:bg-slate-900 text-white border-slate-700/60'
-            } ${
               scrollNavState.canScrollDown
-                ? 'cursor-pointer hover:scale-105 active:scale-95 opacity-95'
-                : 'opacity-30 cursor-not-allowed'
+                ? 'bg-blue-600/90 hover:bg-blue-700 text-white border-blue-500/80 cursor-pointer hover:scale-105 active:scale-95'
+                : 'bg-blue-200/85 text-blue-600 border-blue-300/80 cursor-not-allowed'
             }`}
           >
             <ArrowDown className="w-4 h-4" />

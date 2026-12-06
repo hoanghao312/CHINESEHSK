@@ -132,30 +132,31 @@ export function mergeTokenWithDictionaries(
 }
 
 /**
- * Default vocabulary ordering:
- * 0 = Active unknown words (!isKnown && !isSuspended) — always first, including newly added unknown words
- * 1 = Suspended unknown words (!isKnown && isSuspended) — stand after active unknown words
- * 2 = Known words (isKnown) — always stand after all unknown words
- * Within each group: HSK level ascending (no HSK = 3.5), then newest savedAt first.
+ * Default vocabulary ordering across all folders:
+ * 0 = Active unlearned words (!isKnown && !isSuspended)
+ * 1 = Known words (isKnown && !isSuspended)
+ * 2 = Suspended words (isSuspended) — always placed at the end of every folder
+ * Within each group: HSK level ascending (HSK 1 -> HSK 6 -> non-HSK), then newest savedAt first.
  */
 export function compareWordsDefaultOrder(a: Partial<SavedWord>, b: Partial<SavedWord>): number {
   const getStatusTier = (word: Partial<SavedWord>) => {
-    if (word.isKnown) return 2;
-    if (word.isSuspended) return 1;
+    if (word.isSuspended) return 2;
+    if (word.isKnown) return 1;
     return 0;
   };
 
   const tierDiff = getStatusTier(a) - getStatusTier(b);
   if (tierDiff !== 0) return tierDiff;
 
-  const getHskWeight = (level?: string) => {
-    if (!level) return 3.5;
-    const match = level.match(/HSK\s*(\d+)/i);
+  const getHskWeight = (word: Partial<SavedWord>) => {
+    const resolvedLevel = word.hskLevel || (word.text ? getHskLevel(word.text) : '');
+    if (!resolvedLevel) return 99;
+    const match = resolvedLevel.match(/HSK\s*(\d+)/i);
     if (match) return parseInt(match[1], 10);
-    return 3.5;
+    return 99;
   };
 
-  const weightDiff = getHskWeight(a.hskLevel) - getHskWeight(b.hskLevel);
+  const weightDiff = getHskWeight(a) - getHskWeight(b);
   if (weightDiff !== 0) return weightDiff;
 
   return (b.savedAt || 0) - (a.savedAt || 0);

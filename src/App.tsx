@@ -30,14 +30,29 @@ import SavedLessonsList from "./components/SavedLessonsList";
 import SaveLessonModal from "./components/SaveLessonModal";
 import RadicalBreakdownModal from "./components/RadicalBreakdownModal";
 import AnkiSyncConflictModal, { ConflictResolutionChoice } from "./components/AnkiSyncConflictModal";
+import { SyncNavButton, formatRelativeSyncTime } from "./components/SyncNavButton";
+import { OneWaySyncModal } from "./components/OneWaySyncModal";
 import { MessageSquare } from "lucide-react";
 import { calculateSM2 } from "./utils/sm2";
 import { getHskLevel } from "./utils/hskLookup";
 import { initAuth, googleSignIn, logout } from "./utils/auth";
 import {
+  syncDelta,
+  forceUpload,
+  forceDownload,
+  getCloudSnapshotSummary,
+} from "./services/syncService";
+import {
+  initializeOfflineStore,
+  loadActiveOfflineData,
+  getPendingChangesCount,
+  getLastSyncedAt,
+  syncStateDiffToDexie,
+} from "./db/dexieDb";
+import { OneWaySyncMode, SyncProgressUpdate } from "./types/sync";
+import {
   syncDataToFirestore,
   fetchDataFromFirestore,
-  subscribeToUserCloudData,
   getOrCreateSyncClientId,
   CloudFetchStats,
 } from "./utils/firestore";
@@ -250,6 +265,24 @@ export default function App() {
   const [isResolvingConflict, setIsResolvingConflict] = useState<boolean>(false);
   const [realtimeConnected, setRealtimeConnected] = useState<boolean>(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [dexieProgress, setDexieProgress] = useState<SyncProgressUpdate | null>(null);
+  const [dexieLastSyncedAt, setDexieLastSyncedAt] = useState<number | null>(null);
+  const [oneWaySyncMode, setOneWaySyncMode] = useState<OneWaySyncMode | null>(null);
+  const [oneWayCloudSummary, setOneWayCloudSummary] = useState<{
+    vocabCount: number;
+    folderCount: number;
+  } | null>(null);
+  const [isExecutingOneWaySync, setIsExecutingOneWaySync] = useState<boolean>(false);
+
+  const dexieReadyRef = useRef<boolean>(false);
+  const dexieSyncInFlightRef = useRef<boolean>(false);
+  const prevDexieWordsRef = useRef<SavedWord[]>([]);
+  const prevDexieFoldersRef = useRef<Folder[]>([]);
+  const currentUserRef = useRef<User | null>(null);
   const [hasPreSyncSnapshot, setHasPreSyncSnapshot] = useState<boolean>(() => {
     try {
       return Boolean(localStorage.getItem("thao_mochi_pre_sync_backup"));
@@ -981,113 +1014,166 @@ export default function App() {
     return descendants;
   };
 
-useEffect(() => {
-    const attachRealtimeListener = (user: User, initialRevision?: number, initialChecksum?: string) => {
-      if (realtimeUnsubRef.current) {
-        realtimeUnsubRef.current();
-        realtimeUnsubRef.current = null;
+  const applyDexieStateToReact = (
+    vocabs: SavedWord[],
+    nextFolders: Folder[]
+  ) => {
+    isApplyingRemoteRef.current = true;
+    prevDexieWordsRef.current = vocabs;
+    prevDexieFoldersRef.current = nextFolders;
+    setSavedWords(vocabs);
+    setFolders(nextFolders);
+    setSyncWordCount(vocabs.length);
+    setTimeout(() => {
+      isApplyingRemoteRef.current = false;
+    }, 60);
+  };
+
+  const refreshPendingSyncCount = async () => {
+    try {
+      const pending = await getPendingChangesCount();
+      setPendingSyncCount(pending.total);
+    } catch {}
+  };
+
+  const runDeltaSync = async (uid: string, options?: { silent?: boolean }) => {
+    if (!uid || dexieSyncInFlightRef.current) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      if (!options?.silent) {
+        setSyncError("Thiết bị đang mất mạng (offline). Thay đổi vẫn được lưu an toàn trong IndexedDB.");
       }
-      setRealtimeConnected(true);
-      realtimeUnsubRef.current = subscribeToUserCloudData(user.uid, {
-        clientId: syncClientIdRef.current,
-        initialMetaRevision: initialRevision,
-        initialMetaChecksum: initialChecksum,
-        onCloudUpdate: async ({ cloudData, stats }) => {
-          setCloudStats(stats);
-          if (!initialLoadCompletedRef.current) return;
-          try {
-            const outcome = await processIncomingCloudData(user, cloudData, 'realtime');
-            if (outcome === 'synced_pull' || outcome === 'synced_push') {
-              setLastSyncTime(new Date());
-              setSyncError(null);
-              setSyncNotice('Đã đồng bộ trực tiếp thay đổi từ thiết bị khác');
-              setSyncStatus(outcome === 'synced_pull' ? 'success_pull' : 'success_push');
-              setTimeout(() => {
-                setSyncStatus((prev) => (prev === 'success_pull' || prev === 'success_push' ? 'idle' : prev));
-                setSyncNotice(null);
-              }, 3500);
-            }
-          } catch (err: any) {
-            if (err?.message !== 'Aborted') {
-              console.warn('Realtime cloud sync error:', err?.message || err);
-            }
+      return;
+    }
+
+    dexieSyncInFlightRef.current = true;
+    setSyncError(null);
+    if (!options?.silent) setSyncNotice(null);
+
+    startSyncTracking("pulling", savedWords.length || 50, savedLessons.length);
+    setDexieProgress({
+      phase: "pulling",
+      message: "Đang kiểm tra thay đổi từ Cloud...",
+      processed: 0,
+      total: 0,
+    });
+
+    try {
+      const result = await syncDelta(uid, {
+        onProgress: (prog) => {
+          setDexieProgress(prog);
+          if (prog.phase === "pushing") setSyncStatus("pushing");
+          else if (prog.phase === "pulling" || prog.phase === "merging") setSyncStatus("pulling");
+          if (prog.total > 0) {
+            setSyncWordCount(prog.total);
+            setSyncProgress(prog.processed);
           }
         },
-        onError: (err: any) => {
-          console.warn('Firestore realtime subscription warning:', err?.message || err);
-          setRealtimeConnected(false);
-        },
       });
-    };
 
+      const active = await loadActiveOfflineData();
+      const cleanWords: SavedWord[] = active.vocabularies.map(
+        ({ syncStatus: _s, isDeleted: _d, ...rest }) => rest as SavedWord
+      );
+      const cleanFolders: Folder[] = active.folders.map(
+        ({ syncStatus: _s, isDeleted: _d, ...rest }) => rest as Folder
+      );
+      applyDexieStateToReact(cleanWords, cleanFolders);
+      await refreshPendingSyncCount();
+      setDexieLastSyncedAt(result.lastSyncedAt);
+      setLastSyncTime(new Date(result.lastSyncedAt));
+      clearPendingFlashcardManualSync();
+
+      const totalMoved =
+        result.pushedVocabs +
+        result.pushedFolders +
+        result.pulledVocabs +
+        result.pulledFolders;
+
+      if (!options?.silent || totalMoved > 0) {
+        setSyncNotice(
+          totalMoved > 0
+            ? `Đồng bộ xong: đẩy ${result.pushedVocabs + result.pushedFolders} mục, tải ${result.pulledVocabs + result.pulledFolders} mục.`
+            : "Mọi dữ liệu trên máy đã đồng bộ mới nhất với Cloud."
+        );
+      }
+
+      completeSyncTracking(result.pushedVocabs + result.pushedFolders > 0 ? "success_push" : "success_pull");
+      setTimeout(() => {
+        setSyncStatus((prev) =>
+          prev === "success_pull" || prev === "success_push" ? "idle" : prev
+        );
+        setDexieProgress(null);
+        setSyncNotice(null);
+      }, 3500);
+    } catch (error: any) {
+      resetSyncTimer();
+      setSyncStatus("idle");
+      setDexieProgress(null);
+      const msg =
+        error?.message === "QuotaExceeded" || error?.code === "resource-exhausted"
+          ? "Đã đạt giới hạn Firestore miễn phí trong ngày. Thay đổi vẫn được lưu offline trong IndexedDB."
+          : `Đồng bộ thất bại: ${error?.message || "Lỗi mạng hoặc quyền truy cập."}`;
+      if (!options?.silent) {
+        setSyncError(msg);
+      } else {
+        console.warn("Silent background sync skipped/failed:", error?.message || error);
+      }
+    } finally {
+      dexieSyncInFlightRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      setSyncError(null);
+      if (currentUserRef.current && dexieReadyRef.current) {
+        void runDeltaSync(currentUserRef.current.uid, { silent: true });
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  useEffect(() => {
     const unsubscribe = initAuth(
       async (user) => {
+        currentUserRef.current = user;
         setCurrentUser(user);
         setAuthError(null);
         setSyncError(null);
         setSyncNotice(null);
+        setRealtimeConnected(true);
         isConflictPausedRef.current = false;
         setActiveConflict(null);
         setDeferredConflict(null);
-        startSyncTracking('pulling', 0, 0);
+
         try {
-          syncAbortControllerRef.current = new AbortController();
-          const cloudData = await fetchDataFromFirestore(
-            syncAbortControllerRef.current.signal,
-            (progress, total) => {
-              setSyncProgress(progress);
-              setSyncWordCount(total);
-            },
-            {
-              onStats: (stats) => setCloudStats(stats),
-              onLessonProgress: (done, total) => {
-                setSyncLessonProgress(done);
-                setSyncLessonCount(total);
-              },
-            }
-          );
-          if (!cloudData) {
-            resetSyncTimer();
-            setSyncStatus('idle');
-            return;
+          const lastTs = await getLastSyncedAt(user.uid);
+          if (lastTs > 0) {
+            setDexieLastSyncedAt(lastTs);
+            setLastSyncTime(new Date(lastTs));
           }
+        } catch {}
 
-          const outcome = await processIncomingCloudData(user, cloudData, 'initial', syncAbortControllerRef.current.signal);
-          if (outcome !== 'conflict') {
-            setLastSyncTime(new Date());
-            completeSyncTracking(outcome === 'synced_push' ? 'success_push' : 'success_pull');
-            setTimeout(() => {
-              setSyncStatus((prev) => (prev === 'success_pull' || prev === 'success_push' ? 'idle' : prev));
-            }, 4000);
-          }
-
-          attachRealtimeListener(user, cloudData?.syncMeta?.revision, cloudData?.syncMeta?.checksum);
-        } catch (error: any) {
-          resetSyncTimer();
-          setSyncStatus('idle');
-          if (error.message === "Aborted") return;
-          console.warn("Lỗi khi đồng bộ từ Cloud (có thể do offline):", error.message);
-          if (error?.message === "QuotaExceeded") {
-            setSyncError("Đã đạt giới hạn đồng bộ Firestore miễn phí trong ngày (QuotaExceeded). Dữ liệu cục bộ vẫn an toàn.");
-          } else if (error?.message?.includes('offline')) {
-            setSyncError("Chưa thể đồng bộ tự động vì mạng đang gián đoạn (hoặc trình duyệt chặn kết nối).");
-          } else {
-            setSyncError(`Lỗi đồng bộ Cloud: ${error?.message || "Không xác định"}`);
-          }
-          // Still attach realtime listener so changes sync automatically when network returns
-          attachRealtimeListener(user);
-        } finally {
-          syncAbortControllerRef.current = null;
-          initialLoadCompletedRef.current = true;
+        initialLoadCompletedRef.current = true;
+        if (dexieReadyRef.current && (typeof navigator === "undefined" || navigator.onLine)) {
+          void runDeltaSync(user.uid, { silent: true });
         }
       },
       () => {
-        if (realtimeUnsubRef.current) {
-          realtimeUnsubRef.current();
-          realtimeUnsubRef.current = null;
-        }
+        currentUserRef.current = null;
         setRealtimeConnected(false);
         setCurrentUser(null);
+        setDexieLastSyncedAt(null);
+        setDexieProgress(null);
         setActiveConflict(null);
         setDeferredConflict(null);
         isConflictPausedRef.current = false;
@@ -1096,104 +1182,51 @@ useEffect(() => {
     );
     return () => {
       unsubscribe();
-      if (realtimeUnsubRef.current) {
-        realtimeUnsubRef.current();
-        realtimeUnsubRef.current = null;
-      }
     };
   }, []);
 
-  // Auto-sync delta effect (fast realtime propagation + echo loop guard + paused during conflict)
+  // Offline-first IndexedDB persistence: writes every add/edit/delete/suspend/move locally
+  // without making continuous Firestore writes on every interaction.
+  const dexieWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
-    if (!initialLoadCompletedRef.current || !currentUser) return;
-    if (isApplyingRemoteRef.current) return;
-    if (isConflictPausedRef.current || activeConflict || deferredConflict) return;
-
-    const currentPayload = buildCurrentLocalDataset();
-    const currentDataHash = computeSyncDataHash(currentPayload, { excludeSampleWords: true });
-    const currentGravesHash = computeTombstonesHash(syncTombstones);
-
-    // Skip if nothing persistent changed (e.g. caching lesson tokens locally does not change sync hash)
-    if (currentDataHash === baseDataHashRef.current && currentGravesHash === baseGravesHashRef.current) {
+    if (!dexieReadyRef.current) return;
+    if (isApplyingRemoteRef.current) {
+      prevDexieWordsRef.current = savedWords;
+      prevDexieFoldersRef.current = folders;
       return;
     }
 
-    // Flashcard reviews are saved locally and wait for user's explicit manual sync
-    if (suppressFlashcardAutoSyncRef.current) {
-      suppressFlashcardAutoSyncRef.current = false;
-      suppressedFlashcardDataHashRef.current = currentDataHash;
-      return;
-    }
-    if (suppressedFlashcardDataHashRef.current !== null && currentDataHash === suppressedFlashcardDataHashRef.current) {
-      return;
-    }
+    const prevWords = prevDexieWordsRef.current;
+    const prevFolders = prevDexieFoldersRef.current;
+    prevDexieWordsRef.current = savedWords;
+    prevDexieFoldersRef.current = folders;
 
-    if (autoSyncTimeoutRef.current) {
-      clearTimeout(autoSyncTimeoutRef.current);
-    }
+    dexieWriteQueueRef.current = dexieWriteQueueRef.current
+      .then(async () => {
+        await syncStateDiffToDexie(prevWords, savedWords, prevFolders, folders);
+        await refreshPendingSyncCount();
+      })
+      .catch((err) => {
+        console.warn("IndexedDB write error:", err);
+      });
+  }, [savedWords, folders]);
 
-    autoSyncTimeoutRef.current = setTimeout(() => {
-      if (isConflictPausedRef.current || isApplyingRemoteRef.current) return;
-      if (autoSyncAbortControllerRef.current) {
-        autoSyncAbortControllerRef.current.abort();
-      }
-      const controller = new AbortController();
-      autoSyncAbortControllerRef.current = controller;
-
-      setSyncError(null);
-      startSyncTracking('pushing', currentPayload.savedWords.length, currentPayload.savedLessons.length);
-
-      pushDatasetToCloud(currentUser.uid, currentPayload, syncTombstones, controller.signal, false)
-        .then(() => {
-          setSyncProgress(currentPayload.savedWords.length);
-          setSyncWordCount(currentPayload.savedWords.length);
-          setSyncLessonCount(currentPayload.savedLessons.length);
-          setSyncLessonProgress(currentPayload.savedLessons.length);
-          setLastSyncTime(new Date());
-          completeSyncTracking('success_push');
-          setTimeout(() => {
-            setSyncStatus((prev) => (prev === 'success_push' ? 'idle' : prev));
-          }, 3500);
-        })
-        .catch((e) => {
-          resetSyncTimer();
-          if (e?.message === "Aborted") return;
-          console.warn("Auto-sync failed:", e);
-          setSyncStatus(isConflictPausedRef.current ? 'conflict' : 'idle');
-          if (e?.message === "QuotaExceeded") {
-            setSyncError("Tự động tải lên thất bại: Đã hết hạn mức đồng bộ Firestore miễn phí hôm nay.");
-          } else {
-            setSyncError(`Tự động đồng bộ lên Cloud thất bại: ${e?.message || "Lỗi mạng hoặc giới hạn dữ liệu."}`);
-          }
-        })
-        .finally(() => {
-          if (autoSyncAbortControllerRef.current === controller) {
-            autoSyncAbortControllerRef.current = null;
-          }
-        });
-    }, 800);
-
-    return () => {
-      if (autoSyncTimeoutRef.current) {
-        clearTimeout(autoSyncTimeoutRef.current);
-      }
-    };
-  }, [savedWords, folders, historicalMissingWords, customDict, savedLessons, syncTombstones, currentUser, activeConflict, deferredConflict]);
-
-  // Initialize and load saved words
+  // Initialize and load saved words (LocalStorage preview + Dexie Offline Store hydration)
   useEffect(() => {
     const saved = localStorage.getItem("saved_chinese_words");
     const hasInitializedSamples = localStorage.getItem("has_initialized_samples");
-    
+    let initialPreviewWords: SavedWord[] = [];
+
     if (saved) {
       try {
-        setSavedWords(JSON.parse(saved));
+        initialPreviewWords = JSON.parse(saved);
+        setSavedWords(initialPreviewWords);
       } catch (e) {
         console.error("Lỗi đọc dữ liệu từ vựng đã lưu:", e);
       }
-    } else if (!hasInitializedSamples) {
-      localStorage.setItem("has_initialized_samples", "true");
-      const sampleWords: SavedWord[] = [
+    }
+
+    const sampleWords: SavedWord[] = !saved && !hasInitializedSamples ? [
         {
           id: 'sample-1',
           text: "学习",
@@ -1418,11 +1451,8 @@ useEffect(() => {
           easinessFactorZhVi: 2.5,
           nextReviewDateZhVi: 0
         }
-      ];
-      setSavedWords(sampleWords);
-      localStorage.setItem("saved_chinese_words", JSON.stringify(sampleWords));
-    }
-    
+      ] : [];
+
     const savedFolders = localStorage.getItem("saved_chinese_folders");
     if (savedFolders) {
       try {
@@ -1431,6 +1461,30 @@ useEffect(() => {
         console.error("Lỗi đọc dữ liệu thư mục:", e);
       }
     }
+
+    void initializeOfflineStore(sampleWords)
+      .then(async ({ vocabularies, folders: offlineFolders }) => {
+        const cleanWords: SavedWord[] = vocabularies.map(
+          ({ syncStatus: _s, isDeleted: _d, ...rest }) => rest as SavedWord
+        );
+        const cleanFolders: Folder[] = offlineFolders.map(
+          ({ syncStatus: _s, isDeleted: _d, ...rest }) => rest as Folder
+        );
+        applyDexieStateToReact(cleanWords, cleanFolders);
+        dexieReadyRef.current = true;
+        await refreshPendingSyncCount();
+        if (currentUserRef.current && (typeof navigator === "undefined" || navigator.onLine)) {
+          void runDeltaSync(currentUserRef.current.uid, { silent: true });
+        }
+      })
+      .catch((err) => {
+        console.error("Dexie initialization fallback:", err);
+        if (sampleWords.length > 0 && !saved) {
+          setSavedWords(sampleWords);
+          localStorage.setItem("saved_chinese_words", JSON.stringify(sampleWords));
+        }
+        dexieReadyRef.current = true;
+      });
 
     const savedMissing = localStorage.getItem("historical_missing_words");
     if (savedMissing) {
@@ -1687,68 +1741,102 @@ useEffect(() => {
     localStorage.setItem("saved_chinese_words", JSON.stringify(updated));
   };
 
-  // Segment Chinese text utilizing the local server endpoint
+  // Trigger Delta Sync (Offline-first Dexie <-> Firestore)
   const handleAnkiSyncNow = async () => {
-    if (!currentUser) return;
-    if (activeConflict || deferredConflict) {
-      setActiveConflict(activeConflict || deferredConflict);
+    if (!currentUser) {
+      setSyncError("Vui lòng đăng nhập Google trước khi đồng bộ.");
+      setMainTab("account");
       return;
     }
+    if (!isOnline) {
+      setSyncError("Thiết bị đang mất mạng (offline). Dữ liệu vẫn được lưu trong IndexedDB và sẽ tự đồng bộ khi có mạng.");
+      return;
+    }
+    await runDeltaSync(currentUser.uid, { silent: false });
+  };
+
+  const openOneWaySyncModal = (mode: OneWaySyncMode) => {
+    if (!currentUser) {
+      setSyncError("Vui lòng đăng nhập Google trước khi thực hiện đồng bộ.");
+      return;
+    }
+    if (!isOnline) {
+      setSyncError("Không thể thực hiện đồng bộ một chiều khi đang mất mạng (offline).");
+      return;
+    }
+    setOneWayCloudSummary(null);
+    setOneWaySyncMode(mode);
+    void getCloudSnapshotSummary(currentUser.uid)
+      .then((summary) => {
+        setOneWayCloudSummary({
+          vocabCount: summary.vocabCount,
+          folderCount: summary.folderCount,
+        });
+      })
+      .catch(() => {});
+  };
+
+  const handleConfirmOneWaySync = async (mode: OneWaySyncMode) => {
+    if (!currentUser || isExecutingOneWaySync) return;
+    setIsExecutingOneWaySync(true);
     setSyncError(null);
     setSyncNotice(null);
-    startSyncTracking('pulling', savedWords.length > 0 ? savedWords.length : 50, savedLessons.length);
-    syncAbortControllerRef.current = new AbortController();
-    try {
-      const cloudData = await fetchDataFromFirestore(
-        syncAbortControllerRef.current.signal,
-        (progress, total) => {
-          setSyncProgress(progress);
-          setSyncWordCount(total);
-        },
-        {
-          includeLegacyWordsSubcollection: true,
-          onStats: (stats) => setCloudStats(stats),
-          onLessonProgress: (done, total) => {
-            setSyncLessonProgress(done);
-            setSyncLessonCount(total);
-          },
-        }
-      );
-      if (!cloudData) {
-        throw new Error("Không đọc được dữ liệu từ Cloud.");
-      }
+    const trackingMode = mode === "force_upload" ? "pushing" : "pulling";
+    startSyncTracking(trackingMode, savedWords.length || 50, savedLessons.length);
 
-      const outcome = await processIncomingCloudData(currentUser, cloudData, 'manual', syncAbortControllerRef.current.signal);
-      if (outcome !== 'conflict') {
-        setLastSyncTime(new Date());
-        if (outcome === 'unchanged') {
-          clearPendingFlashcardManualSync();
-          setSyncNotice('Mọi từ vựng, thư mục và bài học đã khớp hoàn toàn với Cloud.');
-          completeSyncTracking('success_pull');
-        } else {
-          setSyncNotice(outcome === 'synced_push' ? 'Đã đẩy toàn bộ thay đổi mới lên Cloud.' : 'Đã tải các thay đổi mới từ Cloud về máy.');
-          completeSyncTracking(outcome === 'synced_push' ? 'success_push' : 'success_pull');
+    try {
+      const onProg = (prog: SyncProgressUpdate) => {
+        setDexieProgress(prog);
+        if (prog.total > 0) {
+          setSyncWordCount(prog.total);
+          setSyncProgress(prog.processed);
         }
-        setTimeout(() => {
-          setSyncStatus((prev) => (prev === 'success_pull' || prev === 'success_push' ? 'idle' : prev));
-          setSyncNotice(null);
-        }, 4000);
-      }
+      };
+
+      const result =
+        mode === "force_upload"
+          ? await forceUpload(currentUser.uid, { onProgress: onProg })
+          : await forceDownload(currentUser.uid, { onProgress: onProg });
+
+      const active = await loadActiveOfflineData();
+      const cleanWords: SavedWord[] = active.vocabularies.map(
+        ({ syncStatus: _s, isDeleted: _d, ...rest }) => rest as SavedWord
+      );
+      const cleanFolders: Folder[] = active.folders.map(
+        ({ syncStatus: _s, isDeleted: _d, ...rest }) => rest as Folder
+      );
+      applyDexieStateToReact(cleanWords, cleanFolders);
+      await refreshPendingSyncCount();
+      setDexieLastSyncedAt(result.lastSyncedAt);
+      setLastSyncTime(new Date(result.lastSyncedAt));
+      clearPendingFlashcardManualSync();
+
+      setSyncNotice(
+        mode === "force_upload"
+          ? "Đã tải toàn bộ dữ liệu từ máy này ghi đè lên Cloud."
+          : "Đã xóa dữ liệu cục bộ cũ và tải toàn bộ dữ liệu từ Cloud về máy."
+      );
+      completeSyncTracking(mode === "force_upload" ? "success_push" : "success_pull");
+      setOneWaySyncMode(null);
+      setTimeout(() => {
+        setSyncStatus((prev) =>
+          prev === "success_pull" || prev === "success_push" ? "idle" : prev
+        );
+        setDexieProgress(null);
+        setSyncNotice(null);
+      }, 4500);
     } catch (error: any) {
       resetSyncTimer();
-      setSyncStatus(isConflictPausedRef.current ? 'conflict' : 'idle');
-      if (error?.message === "Aborted") return;
-      if (error?.message === "QuotaExceeded") {
-        const msg = "Đã đạt giới hạn dung lượng đồng bộ Cloud miễn phí hằng ngày. Dữ liệu của bạn vẫn được lưu an toàn trên máy này.";
-        setErrorMessage(msg);
-        setSyncError(msg);
-      } else {
-        const msg = "Đồng bộ thất bại: " + (error?.message || "Lỗi mạng.");
-        setErrorMessage(msg);
-        setSyncError(msg);
-      }
+      setSyncStatus("idle");
+      setDexieProgress(null);
+      const msg =
+        error?.message === "QuotaExceeded" || error?.code === "resource-exhausted"
+          ? "Đã đạt giới hạn Firestore miễn phí trong ngày."
+          : `Đồng bộ một chiều thất bại: ${error?.message || "Lỗi mạng."}`;
+      setErrorMessage(msg);
+      setSyncError(msg);
     } finally {
-      syncAbortControllerRef.current = null;
+      setIsExecutingOneWaySync(false);
     }
   };
 
@@ -1862,14 +1950,7 @@ useEffect(() => {
   };
 
   const handlePushToCloud = () => {
-    if (!currentUser) return;
-    setConfirmAction({
-      title: "Tải lên Cloud (Đồng bộ 1 chiều)",
-      message: "Thao tác này sẽ lấy toàn bộ từ vựng, thư mục và bài học hiện tại trên máy này ghi đè lên Cloud. Dữ liệu chỉ có trên máy khác (chưa kéo về) sẽ bị thay thế.",
-      onConfirm: () => {
-        void executeForcePushToCloud();
-      },
-    });
+    openOneWaySyncModal('force_upload');
   };
 
   const executeForcePullFromCloud = async () => {
@@ -1953,14 +2034,7 @@ useEffect(() => {
   };
 
   const handlePullFromCloud = () => {
-    if (!currentUser) return;
-    setConfirmAction({
-      title: "Tải từ Cloud về máy (Đồng bộ 1 chiều)",
-      message: "Thao tác này sẽ thay thế dữ liệu hiện trên máy bằng đúng dữ liệu đang lưu trên Cloud (ứng dụng sẽ tự lưu bản dự phòng cục bộ trước khi thay thế).",
-      onConfirm: () => {
-        void executeForcePullFromCloud();
-      },
-    });
+    openOneWaySyncModal('force_download');
   };
 
   const handleRestorePreSyncBackup = () => {
@@ -3499,19 +3573,21 @@ useEffect(() => {
           </span>
         </button>
 
-        {/* Zone 3: Account & Anki-Style Realtime Cloud Sync Action */}
+        {/* Zone 3: Account & Anki-Style Offline-first Delta Cloud Sync */}
         <div className="flex items-center gap-2 shrink-0">
-          {currentUser && (syncStatus === 'conflict' || deferredConflict) && (
-            <button
-              type="button"
-              onClick={() => setActiveConflict(deferredConflict || activeConflict)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-100 hover:bg-amber-200 text-amber-800 border border-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0 animate-pulse"
-              title="Có xung đột đồng bộ — bấm để chọn bản dữ liệu cần giữ"
-            >
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-              <span className="hidden sm:inline">Xung đột đồng bộ</span>
-            </button>
-          )}
+          <SyncNavButton
+            isSignedIn={Boolean(currentUser)}
+            isOnline={isOnline}
+            isSyncing={isSyncingNow || Boolean(dexieProgress && (dexieProgress.phase === 'pushing' || dexieProgress.phase === 'pulling' || dexieProgress.phase === 'merging'))}
+            pendingCount={pendingSyncCount}
+            lastSyncedAt={dexieLastSyncedAt}
+            progress={dexieProgress}
+            error={syncError}
+            onSyncClick={() => {
+              void handleAnkiSyncNow();
+            }}
+            onSignInClick={() => setMainTab('account')}
+          />
           <button
             type="button"
             onClick={() => setMainTab('account')}
@@ -3530,33 +3606,6 @@ useEffect(() => {
             <span className="hidden sm:inline truncate max-w-[110px]">
               {currentUser?.displayName ? currentUser.displayName.split(' ')[0] : 'Tài khoản'}
             </span>
-            {isSyncingNow ? (
-              <span className="inline-flex items-center gap-1 text-indigo-600 font-bold tabular-nums">
-                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-                <span>{syncCompletionPercent}%</span>
-                <span className="hidden sm:inline text-slate-500 font-medium">• {syncElapsedSec.toFixed(1)}s</span>
-              </span>
-            ) : syncStatus === 'success_push' || syncStatus === 'success_pull' ? (
-              <span className="inline-flex items-center gap-1 text-emerald-600 font-bold tabular-nums">
-                <Check className="w-3.5 h-3.5 shrink-0" />
-                <span>100%</span>
-                {lastSyncDurationSec !== null && (
-                  <span className="hidden sm:inline font-medium">• {lastSyncDurationSec.toFixed(1)}s</span>
-                )}
-              </span>
-            ) : (syncStatus === 'conflict' || deferredConflict) ? (
-              null
-            ) : currentUser ? (
-              <span className="inline-flex items-center gap-1">
-                <Cloud className={`w-3.5 h-3.5 hidden sm:inline ${hasPendingFlashcardSync ? 'text-amber-500' : 'text-emerald-600'}`} />
-                {(hasPendingFlashcardSync || realtimeConnected) && (
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${hasPendingFlashcardSync ? 'bg-amber-500' : 'bg-emerald-500'}`}
-                    title={hasPendingFlashcardSync ? 'Có tiến độ Flashcard / Luyện tập chưa đồng bộ — bấm để tự đồng bộ khi cần' : 'Realtime đang bật'}
-                  />
-                )}
-              </span>
-            ) : null}
           </button>
         </div>
       </header>
@@ -4802,22 +4851,21 @@ useEffect(() => {
 
                   <div className="space-y-3 sm:space-y-4">
                     <div className="flex flex-col min-[420px]:flex-row min-[420px]:items-center justify-between gap-1.5 sm:gap-2">
-                      <h3 className="font-semibold text-slate-700 text-xs sm:text-sm uppercase tracking-wider">Đồng bộ kiểu Anki</h3>
+                      <h3 className="font-semibold text-slate-700 text-xs sm:text-sm uppercase tracking-wider">Đồng bộ kiểu Anki (Offline-first)</h3>
                       <span className={`inline-flex items-center self-start min-[420px]:self-auto gap-1.5 text-[11px] sm:text-xs font-semibold px-2.5 py-1 rounded-full border whitespace-nowrap ${
-                        realtimeConnected
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : 'bg-slate-100 text-slate-500 border-slate-200'
+                        !isOnline
+                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : pendingSyncCount > 0
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                       }`}>
-                        <Radio className={`w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 ${realtimeConnected ? 'text-emerald-600 animate-pulse' : 'text-slate-400'}`} />
+                        <Radio className={`w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 ${!isOnline ? 'text-rose-500' : pendingSyncCount > 0 ? 'text-amber-500' : 'text-emerald-600'}`} />
                         <span>
-                          {realtimeConnected ? (
-                            <>
-                              Realtime đang bật
-                              <span className="hidden sm:inline"> (tự cập nhật giữa các máy)</span>
-                            </>
-                          ) : (
-                            'Đang kết nối Realtime...'
-                          )}
+                          {!isOnline
+                            ? 'Đang mất mạng (Offline)'
+                            : pendingSyncCount > 0
+                              ? `${pendingSyncCount} bản ghi chờ đồng bộ`
+                              : `Đã đồng bộ (${formatRelativeSyncTime(dexieLastSyncedAt)})`}
                         </span>
                       </span>
                     </div>
@@ -4844,7 +4892,7 @@ useEffect(() => {
                           <div className="flex items-center gap-2 min-w-0">
                             <RefreshCw className="w-4 h-4 animate-spin shrink-0 text-blue-600" />
                             <span className="truncate">
-                              {syncStatus === 'pushing' ? 'Đang đẩy dữ liệu lên Cloud...' : 'Đang tải dữ liệu từ Cloud...'}
+                              {dexieProgress?.message || (syncStatus === 'pushing' ? 'Đang đẩy dữ liệu lên Cloud...' : 'Đang tải dữ liệu từ Cloud...')}
                             </span>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
@@ -5108,6 +5156,26 @@ useEffect(() => {
           setActiveConflict(null);
           isConflictPausedRef.current = true;
           setSyncStatus('conflict');
+        }}
+      />
+
+      <OneWaySyncModal
+        isOpen={Boolean(oneWaySyncMode)}
+        mode={oneWaySyncMode}
+        localVocabCount={savedWords.length}
+        localFolderCount={folders.length}
+        pendingCount={pendingSyncCount}
+        cloudVocabCount={oneWayCloudSummary?.vocabCount ?? null}
+        cloudFolderCount={oneWayCloudSummary?.folderCount ?? null}
+        isExecuting={isExecutingOneWaySync}
+        progress={dexieProgress}
+        onConfirm={(mode) => {
+          void handleConfirmOneWaySync(mode);
+        }}
+        onClose={() => {
+          if (!isExecutingOneWaySync) {
+            setOneWaySyncMode(null);
+          }
         }}
       />
 

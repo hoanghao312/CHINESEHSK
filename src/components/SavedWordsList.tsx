@@ -12,6 +12,7 @@ import YouglishModal from "./YouglishModal";
 import GoogleImagesModal from "./GoogleImagesModal";
 import { getPartOfSpeechTextColor, getHskTextColor } from "../utils/wordTypeColors";
 import { compareWordsDefaultOrder } from "../utils/wordDataSync";
+import { getHskLevel } from "../utils/hskLookup";
 
 interface SavedWordsListProps {
   savedWords: SavedWord[];
@@ -511,7 +512,7 @@ export default function SavedWordsList({
 
   const filteredWords = savedWords.filter((word) => {
     if (hskFilter.length > 0) {
-      const lvl = word.hskLevel || 'Chưa phân loại';
+      const lvl = word.hskLevel || getHskLevel(word.text) || 'Chưa phân loại';
       if (!hskFilter.includes(lvl)) return false;
     }
 
@@ -2273,9 +2274,14 @@ export default function SavedWordsList({
                       {word.partOfSpeech && (
                         <span className="text-slate-300 dark:text-slate-600 select-none">•</span>
                       )}
-                      <span className={`text-[11px] font-semibold ${getHskTextColor(word.hskLevel)}`}>
-                        {word.hskLevel || '-'}
-                      </span>
+                      {(() => {
+                        const displayHsk = word.hskLevel || getHskLevel(word.text);
+                        return (
+                          <span className={`text-[11px] font-semibold ${getHskTextColor(displayHsk)}`}>
+                            {displayHsk || '-'}
+                          </span>
+                        );
+                      })()}
                       {word.lastPracticeScore != null && (
                         <>
                           <span className="text-slate-300 dark:text-slate-600 select-none">•</span>

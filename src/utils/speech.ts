@@ -5,6 +5,8 @@ interface CachedSpeechAudio {
   bytes: Uint8Array;
   mimeType: string;
   durationSec?: number;
+  audioBuffer?: AudioBuffer;
+  decodePromise?: Promise<AudioBuffer | null>;
 }
 
 const SILENT_WAV_DATA_URL =
@@ -20,9 +22,10 @@ let activeWebAudioControls: {
   stop: () => void;
 } | null = null;
 let currentRafId: number | null = null;
-const MAX_SPEECH_BLOB_CACHE = 60;
+const MAX_SPEECH_BLOB_CACHE = 350;
 const speechAudioBlobCache = new Map<string, CachedSpeechAudio>();
 const inFlightTtsRequests = new Map<string, Promise<CachedSpeechAudio | null>>();
+let activeInteractiveTtsFetches = 0;
 let activeSpeechResolver: (() => void) | null = null;
 let activeAudioSeekFn: ((targetPlaybackSec: number) => boolean) | null = null;
 let activeSpeechGeneration = 0;
@@ -469,11 +472,30 @@ async function probeBlobDurationSec(
   });
 }
 
+function predecodeCachedSpeechAudio(entry: CachedSpeechAudio): void {
+  if (entry.audioBuffer || entry.decodePromise || !entry.bytes || entry.bytes.length === 0 || entry.bytes.length > 450_000) {
+    return;
+  }
+  const ctx = getSharedAudioContext();
+  if (!ctx || ctx.state === "closed") return;
+  entry.decodePromise = ctx
+    .decodeAudioData(entry.bytes.slice().buffer)
+    .then((decoded) => {
+      entry.audioBuffer = decoded;
+      if (decoded.duration > 0 && Number.isFinite(decoded.duration)) {
+        entry.durationSec = decoded.duration;
+      }
+      return decoded;
+    })
+    .catch(() => null);
+}
+
 async function fetchEdgeNeuralSpeechAudio(cleanText: string, effectiveVoice: string): Promise<CachedSpeechAudio | null> {
   const cacheKey = `v5_edge_neural:${effectiveVoice}:${cleanText}`;
   const existing = speechAudioBlobCache.get(cacheKey);
   if (existing) {
     setSpeechBlobCacheEntry(cacheKey, existing);
+    predecodeCachedSpeechAudio(existing);
     return existing;
   }
 
@@ -514,12 +536,15 @@ async function fetchEdgeNeuralSpeechAudio(cleanText: string, effectiveVoice: str
         ...(initialDurationSec > 0 ? { durationSec: initialDurationSec } : {}),
       };
       setSpeechBlobCacheEntry(cacheKey, cachedEntry);
-      // Probe exact metadata duration in the background so immediate playback never waits on loadedmetadata
-      void probeBlobDurationSec(blobUrl, subtitles).then((probedDur) => {
-        if (probedDur > 0 && Number.isFinite(probedDur)) {
-          cachedEntry.durationSec = probedDur;
-        }
-      });
+      predecodeCachedSpeechAudio(cachedEntry);
+      // Probe exact metadata duration in the background if audioBuffer decode did not run
+      if (!cachedEntry.decodePromise) {
+        void probeBlobDurationSec(blobUrl, subtitles).then((probedDur) => {
+          if (probedDur > 0 && Number.isFinite(probedDur)) {
+            cachedEntry.durationSec = probedDur;
+          }
+        });
+      }
       return cachedEntry;
     } catch {
       return null;
@@ -578,13 +603,72 @@ export interface SpeakMandarinOptions {
   onProgress?: (currentSec: number, durationSec: number) => void;
 }
 
-/** Tải trước âm thanh Edge Neural (Xiaoxiao/Yunxi) cho câu thoại tiếp theo để phát tức thì không trễ trên mọi trình duyệt. */
+/** Tải trước âm thanh Edge Neural (Xiaoxiao/Yunxi) cho từ/câu tiếp theo để phát tức thì không trễ trên mọi trình duyệt. */
 export const prefetchMandarinSpeech = (text: string, voiceURI?: string): void => {
   if (typeof window === "undefined") return;
   const cleanText = (text || "").trim();
   if (!cleanText) return;
   const effectiveVoice = resolveEffectiveNeuralVoice(voiceURI);
   void fetchEdgeNeuralSpeechAudio(cleanText, effectiveVoice);
+};
+
+let activeBatchPrefetchToken = 0;
+
+/**
+ * Tải trước hàng loạt danh sách từ/câu ở chế độ nền có nhường ưu tiên cho thao tác click trực tiếp.
+ */
+export const prefetchMandarinQueue = (
+  texts: string[],
+  voiceURI?: string,
+  maxItems: number = 90
+): (() => void) => {
+  if (typeof window === "undefined" || !Array.isArray(texts) || texts.length === 0) {
+    return () => {};
+  }
+  const myToken = ++activeBatchPrefetchToken;
+  const effectiveVoice = resolveEffectiveNeuralVoice(voiceURI);
+  const uniquePending: string[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of texts) {
+    const clean = (raw || "").trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    const cacheKey = `v5_edge_neural:${effectiveVoice}:${clean}`;
+    if (!speechAudioBlobCache.has(cacheKey) && !inFlightTtsRequests.has(cacheKey)) {
+      uniquePending.push(clean);
+    }
+    if (uniquePending.length >= maxItems) break;
+  }
+
+  if (uniquePending.length === 0) {
+    return () => {};
+  }
+
+  let cursor = 0;
+  const CONCURRENCY = 3;
+
+  const runWorker = async () => {
+    while (myToken === activeBatchPrefetchToken && cursor < uniquePending.length) {
+      if (activeInteractiveTtsFetches > 0) {
+        await new Promise((r) => setTimeout(r, 120));
+        continue;
+      }
+      const nextText = uniquePending[cursor++];
+      if (!nextText) continue;
+      await fetchEdgeNeuralSpeechAudio(nextText, effectiveVoice);
+    }
+  };
+
+  for (let i = 0; i < Math.min(CONCURRENCY, uniquePending.length); i++) {
+    void runWorker();
+  }
+
+  return () => {
+    if (activeBatchPrefetchToken === myToken) {
+      activeBatchPrefetchToken++;
+    }
+  };
 };
 
 export const speakMandarin = async (
@@ -783,15 +867,102 @@ export const speakMandarin = async (
     });
   };
 
-  // 1. Primary: Use exact Edge Neural TTS (/api/tts) so voices across all browsers match Xiaoxiao & Yunxi
+  // 1. Primary: Instant pre-decoded AudioBuffer path + Edge Neural TTS (/api/tts)
   try {
     let cached = speechAudioBlobCache.get(cacheKey);
     if (cached) {
       setSpeechBlobCacheEntry(cacheKey, cached);
+      predecodeCachedSpeechAudio(cached);
+
+      // Synchronous <1ms playback path when decoded AudioBuffer is already ready in RAM
+      if (cached.audioBuffer && !onBoundary && (!options?.startTimeSec || options.startTimeSec <= 0)) {
+        const ctx = getSharedAudioContext();
+        if (ctx && ctx.state !== "closed") {
+          const playBufferSync = () =>
+            new Promise<void>((resolveBuf) => {
+              const source = ctx.createBufferSource();
+              source.buffer = cached!.audioBuffer!;
+              source.playbackRate.value = safeRate;
+              source.connect(ctx.destination);
+
+              let settledBuf = false;
+              const finishBuf = () => {
+                if (settledBuf) return;
+                settledBuf = true;
+                if (activeSpeechResolver === finishBuf) {
+                  activeSpeechResolver = null;
+                }
+                if (activeWebAudioControls === controlsBuf) {
+                  activeWebAudioControls = null;
+                }
+                resolveBuf();
+              };
+
+              const controlsBuf = {
+                pause: () => {
+                  try { source.onended = null; source.stop(); } catch {}
+                  finishBuf();
+                },
+                resume: () => {},
+                stop: () => {
+                  try { source.onended = null; source.stop(); } catch {}
+                  finishBuf();
+                },
+              };
+              activeWebAudioControls = controlsBuf;
+              activeSpeechResolver = finishBuf;
+              source.onended = finishBuf;
+
+              if (onStart) onStart();
+              source.start(0);
+              options?.onProgress?.(0, cached!.audioBuffer!.duration / safeRate);
+            });
+
+          if ((ctx.state as string) === "running") {
+            return await playBufferSync();
+          }
+          // Resume suspended context cleanly on user interaction
+          await ctx.resume().catch(() => {});
+          if (speechGen !== activeSpeechGeneration) return;
+          if ((ctx.state as string) === "running") {
+            return await playBufferSync();
+          }
+        }
+      }
     } else {
       // Mở khóa audio ngay trong click/tap trước khi await fetch để Safari/Chrome mobile/Firefox không chặn
       unlockAudioPlayback();
-      cached = (await fetchEdgeNeuralSpeechAudio(cleanText, effectiveVoice)) ?? undefined;
+      activeInteractiveTtsFetches += 1;
+      const isQuickSingleWord = cleanText.length <= 8 && !onBoundary;
+      const fetchPromise = fetchEdgeNeuralSpeechAudio(cleanText, effectiveVoice).finally(() => {
+        activeInteractiveTtsFetches = Math.max(0, activeInteractiveTtsFetches - 1);
+      });
+
+      if (isQuickSingleWord && typeof window !== "undefined" && window.speechSynthesis) {
+        const voicesLoaded = window.speechSynthesis.getVoices();
+        const hasMandarinLocal = voicesLoaded.some((v) =>
+          /zh[-_]?cn|cmn/i.test(v.lang || "") && !/hk|yue|cantonese/i.test(`${v.lang} ${v.name}`)
+        );
+        if (hasMandarinLocal) {
+          const raceWinner = await Promise.race([
+            fetchPromise.then((res) => ({ kind: "edge" as const, res })),
+            new Promise<{ kind: "fast_timeout" }>((resolveFast) =>
+              setTimeout(() => resolveFast({ kind: "fast_timeout" }), 180)
+            ),
+          ]);
+          if (speechGen !== activeSpeechGeneration) return;
+          if (raceWinner.kind === "fast_timeout") {
+            // Instant native Mandarin playback (<180ms cold-miss guard), while Edge audio finishes caching for future clicks
+            void fetchPromise;
+            return await fallbackToSpeechSynthesis();
+          }
+          cached = raceWinner.res ?? undefined;
+        } else {
+          cached = (await fetchPromise) ?? undefined;
+        }
+      } else {
+        cached = (await fetchPromise) ?? undefined;
+      }
       if (speechGen !== activeSpeechGeneration) return;
     }
 
